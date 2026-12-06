@@ -1,6 +1,6 @@
 /* Shelf background worker: the single writer for the list. Decides what to do with a detected
    chapter/episode, applies updates, runs imports. */
-if (typeof importScripts === 'function') importScripts('lib/core.js', 'lib/gh.js', 'lib/cr.js'); // the web version loads these itself
+if (typeof importScripts === 'function') importScripts('lib/core.js', 'lib/gh.js', 'lib/cr.js', 'lib/find.js'); // the web version loads these itself
 const WEB = !!self.SHELF_WEB;
 
 let cache = null, index = null; // index: exact-title lookup, rebuilt lazily after any change to the list
@@ -11,7 +11,6 @@ async function db() {
   for (const k in d) if (k.startsWith('e:') && d[k] && d[k].id) entries.set(d[k].id, d[k]);
   const settings = Object.assign({}, TL.DEFAULTS, d.settings || {});
   settings.sites = Object.assign({}, settings.sites);
-  settings.focus = Object.assign({}, TL.DEFAULTS.focus, settings.focus);
   settings.mal = Object.assign({}, TL.DEFAULTS.mal, settings.mal);
   cache = { entries: entries, settings: settings };
   return cache;
@@ -183,7 +182,9 @@ async function apply(id, number, ctx) {
     const d = number - (e.progress || 0);
     n.log = TL.logRead(e.log, e.progress == null || d > 5 ? 1 : Math.round(d * 10) / 10);
   }
-  if (ctx.url) { n.lastUrl = ctx.url; n.site = ctx.host || TL.hostOf(ctx.url); if (!n.source) n.source = sourceFor(c, n.site); setLinks(n, ctx, number); }
+  const newHost = ctx.url ? ctx.host || TL.hostOf(ctx.url) : '';
+  if (newHost && e.site && e.site !== newHost && SF.sameBrand(e.site, newHost)) await moveSite(e.site, newHost, 'read'); // the site moved: take the rest along
+  if (ctx.url) { n.lastUrl = ctx.url; n.site = newHost; if (!n.source) n.source = sourceFor(c, n.site); setLinks(n, ctx, number); }
   if (n.next && number >= n.next.number) delete n.next;
   if (ctx.altTitle) {
     const k = TL.norm(ctx.altTitle);
@@ -391,19 +392,211 @@ async function firstRun() {
   await saveSettings({ notice: notice });
 }
 
+/* ---------- finding series pages ---------- */
+// Series that Shelf cannot check (no page on any site) get searched for on the sites you track. Each match is
+// verified (its page has the series' name and a chapter list) and waits in Settings for you to accept it.
+const FIND_STATUSES = ['current', 'on_hold', 'planning'];
+function needsPage(e) {
+  if (e.kind !== 'manga' || FIND_STATUSES.indexOf(e.status) < 0) return false;
+  if (e.chk && /\b404\b/.test(e.chk.why || '')) return true; // its page is gone
+  return !(e.seriesUrl || (e.lastUrl && (TL.seriesUrl(e.lastUrl) || TL.nextUrl(e.lastUrl, 1))));
+}
+const lastHit = new Map();
+async function politely(host, url) { // at most one request a second to each site
+  const at = Math.max(Date.now(), (lastHit.get(host) || 0) + 1000);
+  lastHit.set(host, at);
+  if (at > Date.now()) await sleep(at - Date.now());
+  return getPage(url);
+}
+const clip = function (u) { try { const x = new URL(u); return x.origin + x.pathname; } catch (e) { return u; } };
+async function searchHost(host, e, ctx, st) {
+  const names = TL.searchKey(e), shape = ctx.shapes.get(host) || null, skip = new Set((ctx.skip[e.id] || []));
+  const dead = new Set((st.dead || {})[host] || []), learned = (st.how || {})[host];
+  const check = async function (url) {
+    if (skip.has(clip(url))) return null;
+    const pg = await politely(host, url);
+    if (!pg) return null;
+    if (pg.blocked) { st.blocked = Object.assign({}, st.blocked, { [host]: Date.now() }); return 'blocked'; }
+    if (!pg.html) return null;
+    const v = SF.verify(pg.html, pg.url, names, e.kind);
+    return v ? Object.assign({ host: host, url: clip(pg.url) }, v) : null;
+  };
+  for (const q of SF.queries(e)) {
+    let cands = SF.searchUrls(host, q, shape).filter(function (x) { return !dead.has(x.key); });
+    if (learned) cands = cands.filter(function (x) { return x.direct || x.key === learned; }); // this site's search is known
+    else if ((st.tries || {})[host] > 12) cands = cands.filter(function (x) { return x.direct; }); // no search found on it: guess addresses only
+    for (const cand of cands) {
+      if (cand.direct) { const v = await check(cand.url); if (v === 'blocked') return null; if (v) return v; continue; }
+      const pg = await politely(host, cand.url);
+      if (!pg) continue;
+      if (pg.blocked) { st.blocked = Object.assign({}, st.blocked, { [host]: Date.now() }); return null; }
+      if (!pg.html) { if (pg.status === 404 || pg.status === 405) st.dead = Object.assign({}, st.dead, { [host]: Array.from(dead.add(cand.key)) }); continue; }
+      const picks = SF.pick(pg.html, pg.url, names, shape);
+      if (!learned) st.tries = Object.assign({}, st.tries, { [host]: ((st.tries || {})[host] || 0) + 1 });
+      if (picks.length) st.how = Object.assign({}, st.how, { [host]: cand.key });
+      for (const p of picks.slice(0, 2)) { const v = await check(p.url); if (v === 'blocked') return null; if (v) return v; }
+      if (!picks.length) { const v = SF.verify(pg.html, pg.url, names, e.kind); if (v && pg.url !== cand.url) return Object.assign({ host: host, url: clip(pg.url) }, v); } // one result: sent straight to it
+      if (learned || picks.length) break; // the search worked; nothing here
+    }
+  }
+  return null;
+}
+let finding = false;
+async function runFind() {
+  if (finding || WEB) return;
+  finding = true;
+  try {
+    const c0 = await db(), ctx = { shapes: new Map(), skip: (await chrome.storage.local.get('findSkip')).findSkip || {} };
+    const byHost = new Map();
+    c0.entries.forEach(function (e) { const u = e.seriesUrl || TL.seriesUrl(e.lastUrl); const h = TL.hostOf(u); if (h) { if (!byHost.has(h)) byHost.set(h, []); byHost.get(h).push(u); } });
+    byHost.forEach(function (urls, h) { const sh = SF.shapeOf(urls); if (sh) ctx.shapes.set(h, sh); });
+    const hosts = Object.keys(c0.settings.sites || {}).filter(function (h) { return c0.settings.sites[h] === 'on'; })
+      .sort(function (a, b) { return (byHost.get(b) || []).length - (byHost.get(a) || []).length; });
+    for (;;) {
+      const st = (await chrome.storage.local.get('find')).find;
+      if (!st || !st.on) break;
+      if (st.i >= st.ids.length) { st.on = false; st.end = Date.now(); await chrome.storage.local.set({ find: st }); chrome.alarms.clear('find'); break; }
+      const c = await db(), e = c.entries.get(st.ids[st.i]);
+      if (e && needsPage(e)) {
+        const open = [];
+        for (const h of hosts) if (!(st.blocked || {})[h] || Date.now() - st.blocked[h] > 20 * 60000 || (await chrome.tabs.query({ url: 'https://*.' + h + '/*' }).catch(function () { return []; })).length || (await chrome.tabs.query({ url: 'https://' + h + '/*' }).catch(function () { return []; })).length) open.push(h);
+        // the site the series was filed under goes first; a match there wins a tie
+        const pref = e.source ? open.filter(function (h) { return TL.guessSource(h, [e.source]) || (c.settings.siteNames || {})[h] === e.source; }) : [];
+        const order = pref.concat(open.filter(function (h) { return pref.indexOf(h) < 0; }));
+        const got = (await Promise.all(order.map(function (h) { return searchHost(h, e, ctx, st).catch(function () { return null; }); }))).filter(Boolean);
+        got.sort(function (a, b) { return (b.score - a.score) || (order.indexOf(a.host) - order.indexOf(b.host)); });
+        if (got.length) {
+          const hits = (await chrome.storage.local.get('findHits')).findHits || {};
+          hits[e.id] = Object.assign({}, got[0], { at: Date.now(), others: got.slice(1).map(function (g) { return { host: g.host, url: g.url, latest: g.latest }; }) });
+          await chrome.storage.local.set({ findHits: hits });
+          st.found = (st.found || 0) + 1;
+        }
+      }
+      st.i++;
+      const cur = (await chrome.storage.local.get('find')).find; // Stop may have been pressed meanwhile
+      st.on = !!(cur && cur.on);
+      await chrome.storage.local.set({ find: st });
+    }
+  } finally { finding = false; }
+}
+async function findStart() {
+  const c = await db(), rank = { current: 0, on_hold: 1, planning: 2 };
+  const ids = Array.from(c.entries.values()).filter(needsPage).sort(function (a, b) {
+    return rank[a.status] - rank[b.status] || String(b.lastRead || '').localeCompare(String(a.lastRead || '')) || (b.updatedAt || 0) - (a.updatedAt || 0);
+  }).map(function (e) { return e.id; });
+  const old = (await chrome.storage.local.get('find')).find || {};
+  await chrome.storage.local.set({ find: { on: ids.length > 0, ids: ids, i: 0, found: 0, start: Date.now(), how: old.how || {}, dead: old.dead || {}, tries: old.tries || {}, blocked: {} } });
+  if (ids.length) { chrome.alarms.create('find', { periodInMinutes: 1 }); later(runFind); }
+  return ids.length;
+}
+async function findAccept(ids) {
+  const c = await db(), hits = (await chrome.storage.local.get('findHits')).findHits || {}, rows = [], done = [];
+  for (const id of ids) {
+    const h = hits[id], e = c.entries.get(id);
+    delete hits[id];
+    if (!h || !e) continue;
+    const n = Object.assign({}, e, { seriesUrl: h.url, site: h.host, updatedAt: Date.now() });
+    if (!e.source || e.site !== h.host) n.source = sourceFor(c, h.host) || e.source || '';
+    delete n.chk;
+    rows.push(n); done.push(id);
+  }
+  await putMany(rows);
+  await chrome.storage.local.set({ findHits: hits });
+  for (const h of new Set(rows.map(function (r) { return r.site; }))) await setSite(h, 'on');
+  later(async function () { for (const id of done) { await checkOne(id); await sleep(800); } }); // look for new chapters right away
+  return done.length;
+}
+async function findSkip(ids) {
+  const st = await chrome.storage.local.get(['findHits', 'findSkip']), hits = st.findHits || {}, skip = st.findSkip || {};
+  ids.forEach(function (id) { if (hits[id]) { skip[id] = (skip[id] || []).concat([hits[id].url]).slice(-10); delete hits[id]; } });
+  await chrome.storage.local.set({ findHits: hits, findSkip: skip });
+}
+
 /* ---------- new chapter / episode check ---------- */
 
 function textOf(html, re) {
   const m = re.exec(html);
   return m ? m[1].replace(/&amp;/g, '&').replace(/&#0?39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ').trim() : '';
 }
+// A page from another site. When the site turns Shelf away (its "checking your browser" wall), an open tab on that
+// site fetches it instead, as you. A redirect to another address of the same site is a site move.
 async function getPage(url) {
+  let r, html = '';
   try {
-    const r = await fetch(url, { credentials: 'include', redirect: 'follow', signal: AbortSignal.timeout(15000) });
-    if (!r.ok) return { status: r.status };
-    return { url: r.url, html: (await r.text()).slice(0, 800000) };
-  } catch (err) { return null; }
+    r = await fetch(url, { credentials: 'include', redirect: 'follow', signal: AbortSignal.timeout(15000) });
+    if (r.ok || r.status === 403 || r.status === 503) html = (await r.text()).slice(0, 800000);
+  } catch (err) { r = null; }
+  if (!r || SF.challenged(r.status, html)) {
+    const via = await viaTab(url);
+    if (via) return via;
+    return r ? { status: r.status, blocked: true } : null;
+  }
+  if (r.redirected) noteRedirect(url, r.url);
+  if (!r.ok) return { status: r.status };
+  return { url: r.url, html: html };
 }
+async function viaTab(url) {
+  const host = TL.hostOf(url);
+  let tabs = [];
+  try { tabs = await chrome.tabs.query({ url: ['https://' + host + '/*', 'https://www.' + host + '/*'] }); } catch (e) { return null; }
+  for (const t of tabs) {
+    try {
+      const res = await chrome.tabs.sendMessage(t.id, { type: 'shelfFetch', url: url });
+      if (!res || !(res.html || res.status)) continue;
+      if (SF.challenged(res.status, res.html)) return { status: res.status || 0, blocked: true };
+      return res.html ? { url: res.url, html: res.html } : { status: res.status }; // a missing page is just missing
+    } catch (e) { /* that tab has no Shelf on it (opened before an update): try the next */ }
+  }
+  return null;
+}
+
+/* ---------- site moves ---------- */
+// A site moved when the old address sends you to the new one, or you read a series from it on a new address with
+// the same name ("asurascans.com" to "asuracomic.net"). Every series on the old address moves with it.
+const moveVotes = new Map();
+function noteRedirect(from, to) {
+  const a = TL.hostOf(from), b = TL.hostOf(to);
+  if (!a || !b || a === b) return;
+  let p = '/';
+  try { p = new URL(to).pathname; } catch (e) { return; }
+  if (p === '/' || p === '') return; // sent to a home page: not a move
+  const k = a + '>' + b, v = moveVotes.get(k) || new Set();
+  v.add(from); moveVotes.set(k, v);
+  if (SF.sameBrand(a, b) || v.size >= 2) { moveVotes.delete(k); enqueue(function () { return moveSite(a, b, 'redirect'); }); }
+}
+const swapHost = function (u, from, to) {
+  if (typeof u !== 'string') return u;
+  try { const x = new URL(u); if (x.hostname.replace(/^www\./, '') !== from) return u; x.hostname = to; return x.href; } catch (e) { return u; }
+};
+function moveRow(e, from, to) {
+  const n = Object.assign({}, e);
+  ['lastUrl', 'seriesUrl'].forEach(function (k) { if (n[k]) n[k] = swapHost(n[k], from, to); });
+  if (n.nextUrl) n.nextUrl = Object.assign({}, n.nextUrl, { url: swapHost(n.nextUrl.url, from, to) });
+  if (n.next) n.next = Object.assign({}, n.next, { url: swapHost(n.next.url, from, to) });
+  if (n.site === from) n.site = to;
+  return n;
+}
+// Runs inside the queue.
+async function moveSite(from, to, why) {
+  const c = await db();
+  if (!from || !to || from === to) return 0;
+  const rows = [], ids = [];
+  c.entries.forEach(function (e) { if (e.site === from || TL.hostOf(e.seriesUrl) === from || TL.hostOf(e.lastUrl) === from) { rows.push(moveRow(e, from, to)); ids.push(e.id); } });
+  const s = c.settings, sites = Object.assign({}, s.sites), names = Object.assign({}, s.siteNames);
+  sites[to] = sites[from] && sites[from] !== 'off' ? sites[from] : sites[to] || 'on'; delete sites[from];
+  if (names[from] && !names[to]) names[to] = names[from];
+  delete names[from];
+  const moves = why === 'undo' ? (s.moves || []).filter(function (m) { return !(m.from === to && m.to === from); }) // undone: forget the move
+    : (s.moves || []).filter(function (m) { return m.from !== from; }).concat([{ from: from, to: to, at: Date.now(), n: ids.length, why: why || '' }]).slice(-5);
+  await putMany(rows);
+  await saveSettings({ sites: sites, siteNames: names, moves: moves });
+  if (rows.length && why !== 'undo') {
+    const label = names[to] || TL.guessSource(to, Object.values(names)) || to;
+    await saveSettings({ notice: { at: Date.now(), lines: [label + ' moved from ' + from + ' to ' + to + '. Shelf moved your ' + rows.length + ' series there. You can undo this in Settings, Sites.'] } });
+  }
+  return rows.length;
+}
+
 const metaImage = function (html) {
   const u = textOf(html, /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) || textOf(html, /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
   return /^https:\/\//.test(u) ? u : '';
@@ -496,7 +689,7 @@ async function notify(found) {
 async function checkOne(id) {
   if (WEB) return; // the web version cannot reach other sites
   const c = await db(), e = c.entries.get(id);
-  if (!e || !e.lastUrl || (e.next && e.next.number > (e.progress || 0)) || (e.total && (e.progress || 0) >= e.total)) return;
+  if (!e || !(e.lastUrl || e.seriesUrl) || (e.next && e.next.number > (e.progress || 0)) || (e.total && (e.progress || 0) >= e.total)) return;
   const res = await probe(e);
   const n = await enqueue(function () { return markNext(id, res); });
   if (n) await notify([n]);
@@ -512,13 +705,15 @@ async function runCheck(limit, manual) {
     const c = await db();
     if (c.settings.notify === false && !manual) return;
     const checks = (await chrome.storage.local.get('checks')).checks || {}, now = Date.now();
-    const list = Array.from(c.entries.values()).filter(function (e) {
+    const list0 = Array.from(c.entries.values()).filter(function (e) {
       const waiting = e.next && e.next.number > (e.progress || 0);
       // one that is out but locked gets looked at again: once its timer is up, or twice a day when the site gave no time
       const recheck = waiting && e.next.locked && (e.next.freeAt ? now >= e.next.freeAt : now - (e.next.at || 0) > 12 * 36e5 || manual);
-      return e.status === 'current' && e.lastUrl && (!waiting || recheck) &&
+      return e.status === 'current' && (e.lastUrl || e.seriesUrl) && (!waiting || recheck) &&
         !(e.total && (e.progress || 0) >= e.total) && (e.seriesUrl || e.nextUrl || TL.seriesUrl(e.lastUrl) || TL.nextUrl(e.lastUrl, 1));
-    }).sort(function (a, b) { return (b.next && b.next.locked ? 1 : 0) - (a.next && a.next.locked ? 1 : 0) || (dueNow(b) ? 1 : 0) - (dueNow(a) ? 1 : 0) || (checks[a.id] || 0) - (checks[b.id] || 0) || (b.updatedAt || 0) - (a.updatedAt || 0); }).slice(0, limit); // locked first, then least recently checked, then most recently read
+    });
+    const dueOf = new Map(list0.map(function (e) { return [e.id, dueNow(e) ? 1 : 0]; })); // worked out once, not on every comparison
+    const list = list0.sort(function (a, b) { return (b.next && b.next.locked ? 1 : 0) - (a.next && a.next.locked ? 1 : 0) || dueOf.get(b.id) - dueOf.get(a.id) || (checks[a.id] || 0) - (checks[b.id] || 0) || (b.updatedAt || 0) - (a.updatedAt || 0); }).slice(0, limit); // locked first, then least recently checked, then most recently read
     const found = [], guess = [];
     let failed = 0;
     for (const e of list) {
@@ -544,20 +739,6 @@ async function runCheck(limit, manual) {
     });
     if (due) chrome.alarms.create('free', { when: Math.max(due, Date.now()) + 60000 }); else chrome.alarms.clear('free');
   } finally { checking = false; }
-}
-
-/* ---------- focus blocker ---------- */
-
-function blockUrl(url) { return chrome.runtime.getURL('blocked.html') + '?u=' + encodeURIComponent(url); }
-chrome.tabs.onUpdated.addListener(function (tabId, info, tab) {
-  const url = info.url || (info.status === 'loading' ? tab.url : '');
-  if (!url || url.indexOf('http') !== 0) return;
-  db().then(function (c) { if (TL.blocked(c.settings, url)) chrome.tabs.update(tabId, { url: blockUrl(url) }).catch(function () {}); });
-});
-// A focus session just started: move tabs that are already on a blocked site.
-async function sweepTabs() {
-  const c = await db();
-  for (const t of await chrome.tabs.query({})) if (t.url && TL.blocked(c.settings, t.url)) chrome.tabs.update(t.id, { url: blockUrl(t.url) }).catch(function () {});
 }
 
 /* ---------- weekly recap ---------- */
@@ -944,22 +1125,21 @@ async function handle(msg, sender) {
       }
       return {};
     }
-    case 'focus': { // start (until = time) or stop (until = 0) a focus session
-      const c = await db();
-      await saveSettings({ focus: Object.assign({}, c.settings.focus, { until: Math.max(0, Number(msg.until) || 0), pass: 0 }, msg.patch || {}) });
-      if (msg.until) later(sweepTabs);
-      return { ok: true };
-    }
-    case 'pass': { // a short break from the blocker
-      const c = await db();
-      await saveSettings({ focus: Object.assign({}, c.settings.focus, { pass: Date.now() + 5 * 6e4 }) });
-      return { ok: true };
-    }
     case 'crDue': { // a crunchyroll.com page asks whether it should read the history now
       const c = await db(), st = c.settings.crState, f = (await chrome.storage.local.get('crForce')).crForce || 0;
       if (c.settings.crAuto === false && !(Date.now() - f < 10 * 60000)) return { due: false };
       const due = Date.now() - f < 10 * 60000 || !st || !st.ok || Date.now() - st.at > CR_EVERY;
       return { due: due, since: st && st.ok ? st.at - 3 * 864e5 : 0, pages: st && st.ok ? 2 : 5 };
+    }
+    case 'findStart': return { ok: true, count: await findStart() };
+    case 'findStop': { const st = (await chrome.storage.local.get('find')).find; if (st) { st.on = false; await chrome.storage.local.set({ find: st }); } chrome.alarms.clear('find'); return { ok: true }; }
+    case 'findAccept': return { ok: true, count: await findAccept(msg.ids || []) };
+    case 'findSkip': await findSkip(msg.ids || []); return { ok: true };
+    case 'findOpen': { const h = String(msg.host || ''); if (/^[a-z0-9.-]+$/.test(h)) await chrome.tabs.create({ url: 'https://' + h + '/', active: true }); return { ok: true }; }
+    case 'moveSite': {
+      const from = String(msg.from || ''), to = TL.hostOf(/^https?:\/\//.test(msg.to || '') ? msg.to : 'https://' + String(msg.to || '').trim());
+      if (!from || !to || from === to) return { ok: false, error: 'Type the new address, like asuracomic.net.' };
+      return { ok: true, n: await moveSite(from, to, msg.undo ? 'undo' : 'manual') };
     }
     case 'crFailed': {
       const c = await db();
@@ -1043,6 +1223,7 @@ chrome.alarms.onAlarm.addListener(function (a) {
     later(flushMal); enqueue(maybeRecap);
   }
   else if (a.name === 'free') runCheck(25, false).catch(function (e) { console.error('Shelf check:', e); });
+  else if (a.name === 'find') chrome.storage.local.get('find').then(function (d) { if (d.find && d.find.on) runFind(); else chrome.alarms.clear('find'); });
   else if (a.name === 'recap') enqueue(maybeRecap);
   else if (a.name === 'unmute') enqueue(unmute);
 });

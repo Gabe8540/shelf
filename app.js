@@ -41,9 +41,10 @@
   let malOn = false; // signed in to MyAnimeList for write-back
   let ghSt = {}, ghOn = false; // GitHub sync: last result, and whether a token is saved
   let latest = null;           // newest release on GitHub, for the update notice
+  let findSt = null, findHits = {}; // the series-page search, and matches waiting for you
+  let byId = new Map();
   function withDefaults(s) {
     const o = Object.assign({}, TL.DEFAULTS, s || {});
-    o.focus = Object.assign({}, TL.DEFAULTS.focus, o.focus);
     o.mal = Object.assign({}, TL.DEFAULTS.mal, o.mal);
     return o;
   }
@@ -53,20 +54,29 @@
     settings = withDefaults(d.settings);
     malOn = !!d.malAuth;
     ghSt = d.ghState || {}; ghOn = !!d.ghToken;
+    findSt = d.find || null; findHits = d.findHits || {};
+    byId = new Map(all.map(function (e, i) { return [e.id, i]; }));
   }
   let rt;
   chrome.storage.onChanged.addListener(function (ch, area) {
     if (area !== 'local') return;
+    let shown = false, removed = false;
     for (const k in ch) {
       if (k.indexOf('e:') === 0) {
-        const id = k.slice(2), i = all.findIndex(function (e) { return e.id === id; });
-        if (ch[k].newValue) { if (i >= 0) all[i] = ch[k].newValue; else all.push(ch[k].newValue); }
-        else if (i >= 0) all.splice(i, 1);
-      } else if (k === 'settings') settings = withDefaults(ch[k].newValue);
-      else if (k === 'malAuth') malOn = !!ch[k].newValue;
-      else if (k === 'ghState') ghSt = ch[k].newValue || {};
-      else if (k === 'ghToken') ghOn = !!ch[k].newValue;
+        const id = k.slice(2), i = byId.get(id);
+        if (ch[k].newValue) { if (i != null) all[i] = ch[k].newValue; else { byId.set(id, all.length); all.push(ch[k].newValue); } }
+        else if (i != null) { all.splice(i, 1); removed = true; }
+        shown = true;
+      } else if (k === 'settings') { settings = withDefaults(ch[k].newValue); shown = true; }
+      else if (k === 'malAuth') { malOn = !!ch[k].newValue; shown = true; }
+      else if (k === 'ghState') { ghSt = ch[k].newValue || {}; shown = state.view === 'settings'; }
+      else if (k === 'ghToken') { ghOn = !!ch[k].newValue; shown = true; }
+      else if (k === 'find') { findSt = ch[k].newValue || null; shown = shown || state.view === 'settings'; }
+      else if (k === 'findHits') { findHits = ch[k].newValue || {}; shown = shown || state.view === 'settings'; }
+      // anything else (check times, queues) is not on screen: no redraw
     }
+    if (removed) byId = new Map(all.map(function (e, i) { return [e.id, i]; }));
+    if (!shown) return;
     clearTimeout(rt);
     rt = setTimeout(function () {
       const a = document.activeElement; // don't yank a field out from under the cursor
@@ -134,10 +144,10 @@
     const quiet = e.muted || siteMuted(e);
     let h = '<div class="item" data-id="' + esc(e.id) + '" data-k="' + e.kind + '" data-o="' + esc(e.origin) + '"><span class="spine"></span>' + coverHTML(e) +
       '<div class="main"><button class="title" data-act="open" aria-expanded="' + open + '">' + esc(e.title) + '</button>' +
-      '<div class="meta"><span class="pill ' + e.status + '">' + statusLabel(e.kind, e.status) + '</span>' + go +
+      '<div class="meta">' + (state.status[e.kind] === e.status ? '' : '<span class="pill ' + e.status + '">' + statusLabel(e.kind, e.status) + '</span>') + go +
       (e.origin ? '<span>' + esc(e.origin) + '</span>' : '') + (TL.siteLabel(e) ? '<span class="src">' + esc(TL.siteLabel(e)) + '</span>' : '') +
       after + '<span class="when">' + ago(e.lastRead) + '</span>' +
-      (lately ? '<span>' + lately + ' in 30 days</span>' : '') + (quiet ? '<span class="mut">Alerts muted</span>' : '') + (aka ? '<span class="aka">aka ' + esc(aka) + '</span>' : '') + '</div></div>' +
+      (lately ? '<span title="Read in the last 30 days">' + lately + ' ' + w.unit.toLowerCase() + ' in 30 days</span>' : '') + (quiet ? '<span class="mut">Alerts muted</span>' : '') + (aka ? '<span class="aka">aka ' + esc(aka) + '</span>' : '') + '</div></div>' +
       '<div class="ctr"><button data-act="dec" aria-label="One back">−</button>' +
       '<label class="ch"><small>' + w.unit + '</small><input data-act="set" value="' + fmt(e.progress) + '" inputmode="decimal" aria-label="Progress for ' + esc(e.title) + '">' +
       (e.total ? '<small>of ' + e.total + '</small>' : '') + '</label>' +
@@ -169,7 +179,7 @@
     if (state.site[kind] !== 'all' && !(state.site[kind] in bySite)) state.site[kind] = 'all';
     const quietSites = settings.mutedSites || [], sel = state.site[kind];
     const siteChip = function (v, label, n) { return '<button class="chip' + (quietSites.indexOf(v) >= 0 ? ' muted' : '') + '" data-site-f="' + esc(v) + '" aria-pressed="' + (sel === v) + '">' + esc(label) + '<span class="n">' + n + '</span></button>'; };
-    const siteChips = labels.length ? '<div class="chips"><span class="lbl">Site</span>' + siteChip('all', 'Any', mine.length) +
+    const siteChips = labels.length ? '<div class="chips scroll"><span class="lbl">Site</span>' + siteChip('all', 'Any', mine.length) +
       labels.map(function (l) { return siteChip(l, l, bySite[l]); }).join('') + (bySite[''] ? siteChip('', 'Unsorted', bySite['']) : '') +
       (sel !== 'all' && sel !== '' ? '<button class="tog" data-site-mute="' + esc(sel) + '" aria-pressed="' + (quietSites.indexOf(sel) >= 0) + '">' + (quietSites.indexOf(sel) >= 0 ? 'Unmute ' : 'Mute ') + esc(sel) + ' alerts</button><button class="tog" data-site-rename="' + esc(sel) + '">Rename</button>' : '') + '</div>' : '';
     $('#sources').innerHTML = Array.from(new Set(all.map(function (e) { return e.source; }).filter(Boolean))).sort().map(function (l) { return '<option value="' + esc(l) + '">'; }).join('');
@@ -180,8 +190,9 @@
     else body = '<div class="list' + (settings.covers === false ? ' nc' : '') + '">' + r.slice(0, state.shown).map(rowHTML).join('') + '</div>' +
       (r.length > state.shown ? '<button class="btn ghost" id="more">Show more (' + (r.length - state.shown) + ' left)</button>' : '');
     const qEl = $('#q'), hadFocus = qEl && document.activeElement === qEl, pos = hadFocus ? qEl.selectionStart : 0;
-    $('#main').innerHTML = '<div class="bar"><input id="q" type="search" placeholder="Search ' + mine.length + ' ' + w.name + ' titles" aria-label="Search" value="' + esc(state.q) + '"><button class="btn" id="addBtn">+ Add</button></div>' +
-      '<div class="chips">' + chips + '<select id="sort" aria-label="Sort"><option value="interest">Reading most lately</option><option value="recent">Recently updated</option><option value="title">Title A–Z</option><option value="progress">Most progress</option></select></div>' + siteChips + body;
+    $('#main').innerHTML = '<div class="bar"><input id="q" type="search" placeholder="Search ' + mine.length + ' ' + w.name + '" aria-label="Search" value="' + esc(state.q) + '">' +
+      '<select id="sort" aria-label="Sort"><option value="interest">Read lately</option><option value="recent">Updated</option><option value="title">A–Z</option><option value="progress">Progress</option></select><button class="btn" id="addBtn">+ Add</button></div>' +
+      '<div class="chips scroll">' + chips + '</div>' + siteChips + body;
     $('#sort').value = state.sort;
     if (hadFocus) { const n = $('#q'); n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* search inputs */ } }
   }
@@ -406,39 +417,8 @@
       '<textarea id="bmCode" readonly rows="3" aria-label="Bookmark code">' + esc(bookmarklet()) + '</textarea>' +
       '<p style="margin-top:10px">Use Shelf in Safari, where the bookmark opens it. If you also add it to your Home Screen (Share, then <b>Add to Home Screen</b>), connect GitHub there once too: it keeps its own copy.</p></div>';
   }
-  function siteNamesHTML() {
-    const by = new Map();
-    all.forEach(function (e) {
-      const l = TL.siteLabel(e);
-      if (!l) return;
-      const x = by.get(l) || { n: 0, hosts: new Set() };
-      x.n++; if (e.site && e.site !== l) x.hosts.add(e.site);
-      by.set(l, x);
-    });
-    const labels = Array.from(by.keys()).sort(function (a, b) { return by.get(b).n - by.get(a).n || a.localeCompare(b); });
-    return '<div class="card" id="siteNames"><h2>Site names</h2><p>The names in the Site filter. Rename one and every series under it moves to the new name; type an existing name to merge two. Leave a box empty to go back to the site’s address.</p>' +
-      (labels.length ? labels.map(function (l) {
-        const x = by.get(l);
-        return '<div class="sn"><input class="inline" data-sitename="' + esc(l) + '" value="' + esc(l) + '" aria-label="Name for ' + esc(l) + '"><span class="lbl">' + x.n + ' series' + (x.hosts.size ? ' · ' + esc(Array.from(x.hosts).slice(0, 3).join(', ')) : '') + '</span></div>';
-      }).join('') : '<p>No sites yet. Save a chapter from a site and it appears here.</p>') + '</div>';
-  }
-  function focusHTML() {
-    const f = settings.focus, end = TL.focusEnd(settings), manual = f.until > Date.now();
-    const tracked = Object.keys(settings.sites || {}).filter(function (h) { return settings.sites[h] === 'on'; });
-    return '<div class="card native"><h2>Focus blocker</h2><p>Blocks the sites below so they cannot pull you away. A blocked page offers a 5-minute pass, and YouTube Music stays open.</p>' +
-      '<p><b style="color:var(--ink)">' + (end ? 'Blocking until ' + timeText(end) + '.' : f.pass > Date.now() ? 'On a 5-minute pass.' : 'Not blocking right now.') + '</b></p>' +
-      '<div class="row"><span class="lbl">Focus now</span>' + [[30, '30 min'], [60, '1 hour'], [120, '2 hours']].map(function (o) { return '<button class="btn ghost" data-focus="' + o[0] + '">' + o[1] + '</button>'; }).join('') +
-      (manual ? '<button class="btn danger" data-focus="0">Stop</button>' : '') + '</div>' +
-      '<div style="margin-top:12px"><label><input type="checkbox" id="focusQuiet" class="inline" style="width:auto"' + (f.quiet !== false ? ' checked' : '') + '> Block during my quiet hours' + ((settings.quiet || []).length ? '' : ' (none set yet)') + '</label></div>' +
-      '<div style="margin-top:6px"><label><input type="checkbox" id="focusTracked" class="inline" style="width:auto"' + (f.tracked !== false ? ' checked' : '') + '> Block the manga and anime sites I track' + (tracked.length ? ' (' + tracked.length + ')' : ' (none yet)') + '</label></div>' +
-      '<div class="row" style="margin-top:10px"><span class="lbl">Also block</span>' + (f.sites || []).map(function (s) { return '<button class="tog" data-focus-del="' + esc(s) + '" title="Remove">' + esc(s) + ' ×</button>'; }).join('') +
-      '<input class="inline" id="focusAdd" placeholder="add a site, e.g. tiktok.com" style="width:210px" aria-label="Add a site to block"></div></div>';
-  }
-  async function setFocus(patch, until) {
-    settings.focus = Object.assign({}, settings.focus, patch || {}, until != null ? { until: until } : {});
-    await send({ type: 'focus', until: until != null ? until : settings.focus.until, patch: patch || {} });
-    render();
-  }
+
+
   function malWriteHTML() {
     const m = settings.mal, st = settings.malState;
     let h = '<h3 style="margin-top:16px">Write back to MAL</h3>';
@@ -480,29 +460,19 @@
       sites.map(function (l) { return '<button class="tog" aria-pressed="true" data-unmute-site="' + esc(l) + '" title="Unmute">' + esc(l) + ' ×</button>'; }).join('') +
       (n ? '<button class="tog" aria-pressed="true" id="unmuteSeries" title="Unmute all series">' + n + ' series ×</button>' : '') + '</div>';
   }
+  const SECTIONS = [['sync', 'Sync'], ['sites', 'Sites'], ['alerts', 'Alerts'], ['imports', 'Imports'], ['reading', 'Reading'], ['backup', 'Backup']];
+  const section = function (id, title, body) { return body ? '<section class="sect" id="s-' + id + '"><h2 class="sh">' + title + '</h2>' + body + '</section>' : ''; };
   function renderSettings() {
     const missing = all.filter(function (e) { return !e.image; }).length;
-    const sites = Object.keys(settings.sites || {}).sort();
-    $('#main').innerHTML = '<div class="set">' +
-      githubHTML() + (IS_WEB ? safariHTML() : versionHTML()) + siteNamesHTML() +
-
-      '<div class="card native"><h2>MyAnimeList</h2><p>Pulls a public list into Shelf. Anything you have updated here more recently than on MAL is kept.</p>' +
-      '<div class="row"><input class="inline" id="malUser" value="' + esc(settings.malUser || '') + '" placeholder="MAL username" aria-label="MAL username" style="width:180px">' +
-      '<button class="btn" data-mal="anime"' + (busy ? ' disabled' : '') + '>Import anime</button><button class="btn ghost" data-mal="manga"' + (busy ? ' disabled' : '') + '>Import manga</button></div><div class="msg' + (msgs.mal && msgs.mal.bad ? ' bad' : '') + '" id="malMsg">' + esc(msgs.mal ? msgs.mal.text : '') + '</div>' + malWriteHTML() + '</div>' +
-
-      crHTML() +
-
-      '<div class="card native"><h2>Auto-update</h2><p>On sites you track, Shelf saves the chapter or episode by itself after you have been on the page for a moment. Anywhere else it asks first.</p>' +
-      '<label><input type="checkbox" id="auto" class="inline" style="width:auto"' + (settings.auto ? ' checked' : '') + '> Save automatically on tracked sites</label>' +
-      '<div class="row" style="margin-top:8px"><label for="delay">Wait</label><input id="delay" class="inline" style="width:70px" inputmode="numeric" value="' + esc(settings.delay) + '"><span>seconds before saving</span></div></div>' +
-
-      '<div class="card native"><h2>New chapters and episodes</h2><p>Every few hours, while Chrome is open, Shelf reads each series\u2019 page for chapters or episodes newer than yours, and sends a notification when one is out. Click the notification to open that chapter. Where a site will not let Shelf look, it goes by the series\u2019 usual release gap, learned from the site\u2019s chapter dates or from when you read it, and tells you when the next one is probably out. Chapters that are still paid or on a wait timer are held back until they are free. It can only check a series after you have saved it from a site at least once.</p>' +
+    $('#main').innerHTML = '<div class="set"><nav class="secnav chips scroll" aria-label="Settings sections">' + SECTIONS.filter(function (x) { return !IS_WEB || x[0] === 'sync' || x[0] === 'alerts' || x[0] === 'backup'; }).map(function (x) { return '<button class="chip" data-jump="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</nav>' +
+      section('sync', 'Sync', githubHTML() + (IS_WEB ? safariHTML() : versionHTML())) +
+      (IS_WEB ? '' : section('sites', 'Sites', sitesHTML() + findHTML())) +
+      section('alerts', 'Alerts',       '<div class="card native"><h2>New chapters and episodes</h2><p>Every few hours, while Chrome is open, Shelf reads each series\u2019 page for chapters or episodes newer than yours, and sends a notification when one is out. Click the notification to open that chapter. Where a site will not let Shelf look, it goes by the series\u2019 usual release gap, learned from the site\u2019s chapter dates or from when you read it, and tells you when the next one is probably out. Chapters that are still paid or on a wait timer are held back until they are free. It can only check a series after you have saved it from a site at least once.</p>' +
       '<label><input type="checkbox" id="notify" class="inline" style="width:auto"' + (settings.notify !== false ? ' checked' : '') + '> Check for new releases and notify me</label>' +
       '<p style="margin-top:8px">' + (TL.isMuted(settings) ? muteText() + '. New releases are still tagged in your list.' : 'Use the bell at the top to mute notifications for a while, or set quiet hours below.') + '</p>' +
       mutedHTML() +
       '<div class="row" style="margin-top:8px"><button class="btn ghost" id="checkBtn">Check now</button><span class="msg" style="margin:0">' +
       (settings.lastCheck ? 'Last check ' + new Date(settings.lastCheck.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ': ' + settings.lastCheck.checked + ' checked, ' + settings.lastCheck.found + ' new' + (settings.lastCheck.failed ? ', ' + settings.lastCheck.failed + ' could not be read' : '') + '.' : 'Not checked yet.') + '</span></div></div>' +
-
       '<div class="card"><h2>Quiet hours</h2><p>Notifications mute themselves during these hours, for example school or a shift. Anything that comes out meanwhile is tagged New, and you get one summary afterwards.</p>' +
       (settings.quiet || []).map(function (q, i) {
         return '<div class="quiet"><div class="days" role="group" aria-label="Days">' + DAYS.map(function (d, k) {
@@ -510,27 +480,102 @@
           '<input type="time" class="inline" data-qf="' + i + '" value="' + esc(q.from || '') + '" aria-label="From"><span>to</span><input type="time" class="inline" data-qt="' + i + '" value="' + esc(q.to || '') + '" aria-label="To">' +
           '<button class="del" data-qdel="' + i + '">Remove</button></div>';
       }).join('') +
-      '<div class="row" style="margin-top:10px"><button class="btn ghost" id="quietAdd">+ Add quiet hours</button></div></div>' +
-
-      focusHTML() +
-
+      '<div class="row" style="margin-top:10px"><button class="btn ghost" id="quietAdd">+ Add quiet hours</button></div></div>') +
+      (IS_WEB ? '' : section('imports', 'Imports',       '<div class="card native"><h2>MyAnimeList</h2><p>Pulls a public list into Shelf. Anything you have updated here more recently than on MAL is kept.</p>' +
+      '<div class="row"><input class="inline" id="malUser" value="' + esc(settings.malUser || '') + '" placeholder="MAL username" aria-label="MAL username" style="width:180px">' +
+      '<button class="btn" data-mal="anime"' + (busy ? ' disabled' : '') + '>Import anime</button><button class="btn ghost" data-mal="manga"' + (busy ? ' disabled' : '') + '>Import manga</button></div><div class="msg' + (msgs.mal && msgs.mal.bad ? ' bad' : '') + '" id="malMsg">' + esc(msgs.mal ? msgs.mal.text : '') + '</div>' + malWriteHTML() + '</div>' +
+      crHTML())) +
+      (IS_WEB ? '' : section('reading', 'Reading',       '<div class="card native"><h2>Auto-update</h2><p>On sites you track, Shelf saves the chapter or episode by itself after you have been on the page for a moment. Anywhere else it asks first.</p>' +
+      '<label><input type="checkbox" id="auto" class="inline" style="width:auto"' + (settings.auto ? ' checked' : '') + '> Save automatically on tracked sites</label>' +
+      '<div class="row" style="margin-top:8px"><label for="delay">Wait</label><input id="delay" class="inline" style="width:70px" inputmode="numeric" value="' + esc(settings.delay) + '"><span>seconds before saving</span></div></div>' +
       '<div class="card native"><h2>Cover art</h2><p>Covers are looked up on AniList, a public catalogue, by each series\u2019 AniList or MyAnimeList number. Anything still missing is searched by title on Comick, then on AniList. ' + missing + ' of ' + all.length + ' series have no cover yet.</p>' +
       '<label><input type="checkbox" id="covers" class="inline" style="width:auto"' + (settings.covers !== false ? ' checked' : '') + '> Show covers in the list</label>' +
       '<div class="row" style="margin-top:8px"><button class="btn ghost" id="coversBtn"' + (settings.covers === false ? ' disabled' : '') + '>Fetch missing covers</button><span class="msg" style="margin:0">' +
-      (settings.lastCovers ? (settings.lastCovers.error ? esc(settings.lastCovers.error) + ' ' : '') + 'Last run added ' + settings.lastCovers.got + '.' : '') + '</span></div></div>' +
-
-      '<div class="card native"><h2>Sites</h2><p>A site starts being tracked the first time you save something from it. Search engines, video and social sites are ignored unless you turn them on from the popup.</p>' +
-      (sites.length ? '<div class="sites">' + sites.map(function (h) {
-        return '<span>' + esc(h) + '</span><select data-site="' + esc(h) + '"><option value="on"' + (settings.sites[h] === 'on' ? ' selected' : '') + '>Track</option><option value="off"' + (settings.sites[h] === 'off' ? ' selected' : '') + '>Never</option><option value="">Forget</option></select>';
-      }).join('') + '</div>' : '<p>No sites yet.</p>') + '</div>' +
-
-      '<div class="card"><h2>Backup and import</h2><p>' + (ghOn ? 'Your list is also kept on GitHub. A backup file is a second copy you control.' : 'Your list lives in this browser only. Export a backup now and then.') + ' Import accepts a Shelf backup, a CSV or JSON export from another tracker, or a MyAnimeList XML export.</p>' +
+      (settings.lastCovers ? (settings.lastCovers.error ? esc(settings.lastCovers.error) + ' ' : '') + 'Last run added ' + settings.lastCovers.got + '.' : '') + '</span></div></div>')) +
+      section('backup', 'Backup',       '<div class="card"><h2>Backup and import</h2><p>' + (ghOn ? 'Your list is also kept on GitHub. A backup file is a second copy you control.' : 'Your list lives in this browser only. Export a backup now and then.') + ' Import accepts a Shelf backup, a CSV or JSON export from another tracker, or a MyAnimeList XML export.</p>' +
       '<div class="row"><button class="btn" id="exportBtn">Export backup</button><select id="impKind" class="inline" aria-label="Treat imported rows as"><option value="manga">Import as manga</option><option value="anime">Import as anime</option></select>' +
       '<button class="btn ghost" id="importBtn">Import a file…</button><input type="file" id="file" accept=".json,.csv,.xml,.txt" hidden></div><div class="msg' + (msgs.imp && msgs.imp.bad ? ' bad' : '') + '" id="impMsg">' + esc(msgs.imp ? msgs.imp.text : '') + '</div>' +
-      '<div class="row native" style="margin-top:14px"><button class="btn danger" id="resetBtn">Reset to the original lists</button></div></div></div>';
+      '<div class="row native" style="margin-top:14px"><button class="btn danger" id="resetBtn">Reset to the original lists</button></div></div>') + '</div>';
   }
 
+  // Sites: the names in the Site filter, the addresses Shelf tracks, and moves to a new address.
+  function sitesHTML() {
+    const by = new Map(), perHost = {};
+    all.forEach(function (e) {
+      if (e.site) perHost[e.site] = (perHost[e.site] || 0) + 1;
+      const l = TL.siteLabel(e);
+      if (!l) return;
+      const x = by.get(l) || { n: 0, hosts: new Set() };
+      x.n++; if (e.site && e.site !== l) x.hosts.add(e.site);
+      by.set(l, x);
+    });
+    const labels = Array.from(by.keys()).sort(function (a, b) { return by.get(b).n - by.get(a).n || a.localeCompare(b); });
+    const hosts = Object.keys(settings.sites || {}).sort(function (a, b) { return (perHost[b] || 0) - (perHost[a] || 0) || a.localeCompare(b); });
+    const moves = (settings.moves || []).slice().reverse();
+    return '<div class="card" id="siteNames"><h3 style="margin-top:0">Names</h3><p>The names in the Site filter. Rename one and every series under it moves to the new name; type an existing name to merge two. Leave a box empty to go back to the site\u2019s address.</p>' +
+      (labels.length ? labels.map(function (l) {
+        const x = by.get(l);
+        return '<div class="sn"><input class="inline" data-sitename="' + esc(l) + '" value="' + esc(l) + '" aria-label="Name for ' + esc(l) + '"><span class="lbl">' + x.n + ' series' + (x.hosts.size ? ' · ' + esc(Array.from(x.hosts).slice(0, 3).join(', ')) : '') + '</span></div>';
+      }).join('') : '<p>No sites yet. Save a chapter from a site and it appears here.</p>') +
+      '<div class="native"><h3>Addresses</h3><p>A site is tracked the first time you save something from it. When a site moves to a new address, Shelf notices (the old address sends it on, or you read a series there) and moves your series with it. You can also tell it with Moved.</p>' +
+      (hosts.length ? '<div class="sites">' + hosts.map(function (h) {
+        const mv = msgs.move && msgs.move.host === h;
+        return '<span>' + esc(h) + (perHost[h] ? ' <span class="lbl">' + perHost[h] + '</span>' : '') + '</span><span class="row"><button class="tog" data-move="' + esc(h) + '">Moved…</button><select data-site="' + esc(h) + '" aria-label="' + esc(h) + '"><option value="on"' + (settings.sites[h] === 'on' ? ' selected' : '') + '>Track</option><option value="off"' + (settings.sites[h] === 'off' ? ' selected' : '') + '>Never</option><option value="">Forget</option></select></span>' +
+          (mv ? '<div class="mv"><input class="inline" id="moveTo" placeholder="new address, e.g. asuracomic.net" aria-label="New address for ' + esc(h) + '" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn" data-move-go="' + esc(h) + '">Move ' + (perHost[h] || 0) + ' series</button><button class="btn ghost" data-move-x="1">Cancel</button>' + (msgs.move.text ? '<span class="msg bad" style="margin:0">' + esc(msgs.move.text) + '</span>' : '') + '</div>' : '');
+      }).join('') + '</div>' : '<p>No sites yet.</p>') +
+      (moves.length ? '<h3>Moves</h3>' + moves.map(function (m) {
+        return '<div class="brow"><span>' + esc(m.from) + ' \u2192 <b>' + esc(m.to) + '</b> · ' + m.n + ' series · ' + esc(timeText(m.at)) + '</span><button class="tog" data-undo="' + esc(m.from) + '" data-undo-to="' + esc(m.to) + '">Undo</button></div>';
+      }).join('') : '') + '</div></div>';
+  }
+
+  // Finding series pages, so Shelf can check them for new chapters.
+  function findHTML() {
+    const need = all.filter(function (e) { return e.kind === 'manga' && ['current', 'on_hold', 'planning'].indexOf(e.status) >= 0 && !(e.seriesUrl || (e.lastUrl && (TL.seriesUrl(e.lastUrl) || TL.nextUrl(e.lastUrl, 1)))); }).length;
+    const st = findSt, running = !!(st && st.on), ids = Object.keys(findHits).filter(function (id) { return byId.has(id); });
+    const blocked = st && st.blocked ? Object.keys(st.blocked).filter(function (h) { return Date.now() - st.blocked[h] < 20 * 60000; }) : [];
+    let h = '<div class="card native" id="find"><h2>Find series pages</h2><p>' + (need ? '<b style="color:var(--ink)">' + need + ' series</b> in your list have no page on any of your sites, so Shelf cannot check them for new chapters. Shelf can search your tracked sites for them. Each match is checked (the page has the series\u2019 name and a chapter list) and waits here for you to accept it.' : 'Every series you are reading has a page Shelf can check.') + '</p>';
+    if (running) h += '<div class="prog"><i style="width:' + Math.round(100 * st.i / Math.max(1, st.ids.length)) + '%"></i></div><div class="row"><span class="msg" style="margin:0">Searched ' + st.i + ' of ' + st.ids.length + ' · ' + (st.found || 0) + ' found. It keeps going in the background, about 2 seconds a series.</span><button class="btn ghost" id="findStop">Stop</button></div>';
+    else if (need) h += '<div class="row"><button class="btn" id="findStart"' + (busy ? ' disabled' : '') + '>Search my sites</button>' + (st && st.end ? '<span class="msg" style="margin:0">Last search ' + timeText(st.end) + ': ' + (st.found || 0) + ' found.</span>' : st && st.i ? '<span class="msg" style="margin:0">Stopped after ' + st.i + ' of ' + st.ids.length + '.</span>' : '') + '</div>';
+    if (blocked.length) h += '<p class="warn">' + blocked.map(function (b) { return esc(b); }).join(', ') + (blocked.length > 1 ? ' turn' : ' turns') + ' Shelf away when it asks from the background. Open the site in a tab' + (running ? ' and Shelf searches it through that tab. ' : ', then search again: Shelf searches it through that tab. ') + blocked.map(function (b) { return '<button class="tog" data-find-open="' + esc(b) + '">Open ' + esc(b) + '</button>'; }).join(' ') + '</p>';
+    if (ids.length) {
+      const rows = ids.map(function (id) { return [all[byId.get(id)], findHits[id]]; }).sort(function (a, b) { return String(b[0].lastRead || '').localeCompare(String(a[0].lastRead || '')); });
+      h += '<div class="row" style="margin-top:12px"><span class="lbl">' + ids.length + ' to review</span><button class="btn" id="findAll">Accept all</button></div><div class="hits">' + rows.slice(0, 60).map(function (r) {
+        const e = r[0], x = r[1];
+        return '<div class="hit" data-id="' + esc(e.id) + '">' + coverHTML(e) + '<div class="main"><b>' + esc(e.title) + '</b><div class="meta"><a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(x.host) + esc(x.url.replace(/^https?:\/\/[^/]+/, '')) + '</a>' + (x.latest ? '<span>up to ' + WORD.manga.unit + ' ' + fmt(x.latest) + '</span>' : '') +
+          (x.others && x.others.length ? '<span>also on ' + esc(x.others.map(function (o) { return o.host; }).join(', ')) + '</span>' : '') + '</div></div><div class="row"><button class="btn" data-find-ok="' + esc(e.id) + '">Accept</button><button class="btn ghost" data-find-no="' + esc(e.id) + '">Not it</button></div></div>';
+      }).join('') + '</div>' + (ids.length > 60 ? '<p>Showing 60. Accept or skip some to see the rest.</p>' : '');
+    }
+    return h + '</div>';
+  }
+  async function moveGo(host) {
+    const to = ($('#moveTo') || {}).value || '';
+    const r = await send({ type: 'moveSite', from: host, to: to });
+    if (!r || !r.ok) { msgs.move = { host: host, text: (r && r.error) || 'That did not work.' }; render(); return; }
+    msgs.move = null; toast('Moved ' + r.n + ' series to ' + TL.hostOf('https://' + to.replace(/^https?:\/\//, ''))); render();
+  }
+  $('#main').addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && ev.target.id === 'moveTo' && msgs.move) { ev.preventDefault(); moveGo(msgs.move.host); } });
   async function settingsClick(t) {
+    t = t.closest('button') || t;
+    const d = t.dataset;
+    if (d.jump) { const sec = $('#s-' + d.jump); if (sec) sec.scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
+    if (t.id === 'findStart') { busy = true; render(); const r = await send({ type: 'findStart' }); busy = false; toast(r && r.count ? 'Searching your sites for ' + r.count + ' series' : 'Nothing to search for'); render(); return; }
+    if (t.id === 'findStop') { await send({ type: 'findStop' }); toast('Search stopped'); return; }
+    if (t.id === 'findAll' || d.findOk) {
+      const ids = d.findOk ? [d.findOk] : Object.keys(findHits);
+      const r = await send({ type: 'findAccept', ids: ids });
+      toast(r && r.ok ? (r.count === 1 ? 'Page saved. Checking it for new chapters' : r.count + ' pages saved. Checking them for new chapters') : 'That did not save. Try again.');
+      return;
+    }
+    if (d.findNo) { await send({ type: 'findSkip', ids: [d.findNo] }); return; }
+    if (d.findOpen) { await send({ type: 'findOpen', host: d.findOpen }); return; }
+    if (d.move) { msgs.move = { host: d.move, text: '' }; render(); const box = $('#moveTo'); if (box) box.focus(); return; }
+    if (d.moveX) { msgs.move = null; render(); return; }
+    if (d.moveGo) { await moveGo(d.moveGo); return; }
+    if (d.undo) {
+      const r = await send({ type: 'moveSite', from: d.undoTo, to: d.undo, undo: true });
+      toast(r && r.ok ? 'Moved ' + r.n + ' series back to ' + d.undo : (r && r.error) || 'That did not work.');
+      return;
+    }
     if (t.dataset.mal) {
       const kind = t.dataset.mal, user = $('#malUser').value;
       msgs.mal = { text: 'Importing from MyAnimeList…' }; busy = true; render();
@@ -546,8 +591,6 @@
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
     } else if (t.id === 'importBtn') $('#file').click();
-    else if (t.dataset.focus != null) { const m = Number(t.dataset.focus); await setFocus({}, m ? Date.now() + m * 6e4 : 0); toast(m ? 'Blocking until ' + timeText(settings.focus.until) : 'Focus session stopped'); }
-    else if (t.dataset.focusDel != null) await setFocus({ sites: (settings.focus.sites || []).filter(function (s) { return s !== t.dataset.focusDel; }) });
     else if (t.id === 'malCopy') { try { await navigator.clipboard.writeText($('#malRedirect').textContent); toast('Copied'); } catch (e) { toast('Select the address and copy it by hand.'); } }
     else if (t.id === 'malConnect') {
       const id = $('#malClient').value.trim();
@@ -649,14 +692,6 @@
       ['manga', 'anime'].forEach(function (k) { if (state.site[k] === from) state.site[k] = to || 'all'; });
       toast(res && res.ok ? (to ? 'Renamed to ' + to : 'Name cleared') + ' (' + res.n + ' series)' : 'That did not save. Try again.');
       render();
-    }
-    else if (el.id === 'focusQuiet') await setFocus({ quiet: el.checked });
-    else if (el.id === 'focusTracked') await setFocus({ tracked: el.checked });
-    else if (el.id === 'focusAdd') {
-      const h = TL.hostOf(/^https?:/.test(el.value.trim()) ? el.value.trim() : 'https://' + el.value.trim());
-      el.blur();
-      if (!h || h.indexOf('.') < 0) { toast('Type a site like tiktok.com'); return; }
-      await setFocus({ sites: (settings.focus.sites || []).filter(function (s) { return s !== h; }).concat([h]) });
     }
     else if (el.id === 'malManga') await send({ type: 'settings', patch: { mal: Object.assign({}, settings.mal, { manga: el.checked }) } });
     else if (el.id === 'crAuto') { settings.crAuto = el.checked; await send({ type: 'settings', patch: { crAuto: el.checked } }); }
@@ -804,13 +839,10 @@
     menu.innerHTML = '<div class="lbl">' + (muted ? esc(muteText()) : 'Mute notifications') + '</div>' +
       (muted ? '<button data-mute="0">Unmute now</button>' : '') +
       [['For 1 hour', 36e5], ['For 3 hours', 3 * 36e5], ['For 8 hours', 8 * 36e5]].map(function (o) { return '<button data-mute="' + (Date.now() + o[1]) + '">' + o[0] + '</button>'; }).join('') +
-      '<button data-mute="' + tomorrow.getTime() + '">Until tomorrow morning</button><button data-mute="-1">Until I turn it back on</button><button data-quiet="1">Set quiet hours…</button>' +
-      (settings.focus.until > Date.now() ? '<button data-focusm="0">Stop blocking sites (until ' + esc(timeText(settings.focus.until)) + ')</button>' : '<button data-focusm="60">Block manga and YouTube for 1 hour</button>');
+      '<button data-mute="' + tomorrow.getTime() + '">Until tomorrow morning</button><button data-mute="-1">Until I turn it back on</button><button data-quiet="1">Set quiet hours…</button>';
   }
   $('#bell').addEventListener('click', function (ev) { ev.stopPropagation(); $('#muteMenu').hidden = !$('#muteMenu').hidden; renderBell(); });
   $('#muteMenu').addEventListener('click', async function (ev) {
-    const fm = ev.target.closest('button[data-focusm]');
-    if (fm) { $('#muteMenu').hidden = true; const m = Number(fm.dataset.focusm); await setFocus({}, m ? Date.now() + m * 6e4 : 0); toast(m ? 'Blocking until ' + timeText(settings.focus.until) : 'Blocking stopped'); return; }
     if (ev.target.closest('button[data-quiet]')) {
       $('#muteMenu').hidden = true;
       if (isPopup) { chrome.tabs.create({ url: chrome.runtime.getURL('app.html#settings') }); window.close(); return; }

@@ -621,6 +621,7 @@ async function markNext(id, res) {
   if (res.found && (e.progress || 0) < res.number) {
     const nx = { number: res.number, url: res.url, latest: res.latest || res.number, at: Date.now() };
     if (res.locked) { nx.locked = true; if (res.freeAt) nx.freeAt = res.freeAt; } // out, but paid or on a timer: wait for it
+    if (res.pg) nx.pg = true; // its own page was opened and is readable (or showed the lock)
     const was = e.next && e.next.number === nx.number ? e.next : null;
     // News only if it appeared after you were caught up, or the site's latest chapter went up since the last look,
     // or it was locked. Otherwise it was already out and you are simply catching up: a link, but no alert.
@@ -708,7 +709,8 @@ async function runCheck(limit, manual) {
     const list0 = Array.from(c.entries.values()).filter(function (e) {
       const waiting = e.next && e.next.number > (e.progress || 0);
       // one that is out but locked gets looked at again: once its timer is up, or twice a day when the site gave no time
-      const recheck = waiting && e.next.locked && (e.next.freeAt ? now >= e.next.freeAt : now - (e.next.at || 0) > 12 * 36e5 || manual);
+      const recheck = waiting && (e.next.locked ? (e.next.freeAt ? now >= e.next.freeAt : now - (e.next.at || 0) > 12 * 36e5 || manual)
+        : !e.next.pg && now - (e.next.at || 0) > 36e5); // found before Shelf opened the chapter's own page: confirm it once
       return e.status === 'current' && (e.lastUrl || e.seriesUrl) && (!waiting || recheck) &&
         !(e.total && (e.progress || 0) >= e.total) && (e.seriesUrl || e.nextUrl || TL.seriesUrl(e.lastUrl) || TL.nextUrl(e.lastUrl, 1));
     });

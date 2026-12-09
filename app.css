@@ -17,7 +17,7 @@
 *{box-sizing:border-box}
 html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-body.popup{width:400px;min-height:520px;overflow-x:hidden}
+body.popup{width:560px;min-height:560px;overflow-x:hidden}
 html:has(body.popup){scrollbar-width:none}
 input,select,button{font:inherit;color:inherit}
 button{cursor:pointer}
@@ -219,3 +219,8 @@ body.popup .hit .row{grid-column:2}
 .ask{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:6px;font-size:13px;color:var(--muted)}
 .ask b{color:var(--ink)}
 .ask .btn{padding:3px 10px;font-size:12px}
+
+/* Site menu (popup and phones) */
+#siteSel{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:10px;padding:0 6px;font-size:13px;flex:none;max-width:42%;min-width:0;text-overflow:ellipsis}
+#siteSel.on{border-color:var(--accent);color:var(--accent)}
+body.popup .bar input[type=search]{min-width:0}

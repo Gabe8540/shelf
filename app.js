@@ -180,7 +180,12 @@
     if (state.site[kind] !== 'all' && !(state.site[kind] in bySite)) state.site[kind] = 'all';
     const quietSites = settings.mutedSites || [], sel = state.site[kind];
     const siteChip = function (v, label, n) { return '<button class="chip' + (quietSites.indexOf(v) >= 0 ? ' muted' : '') + '" data-site-f="' + esc(v) + '" aria-pressed="' + (sel === v) + '">' + esc(label) + '<span class="n">' + n + '</span></button>'; };
-    const siteChips = labels.length ? '<div class="chips scroll"><span class="lbl">Site</span>' + siteChip('all', 'Any', mine.length) +
+    // small screens and the popup: one Site menu instead of a row of chips that runs off the side
+    const compact = isPopup || window.matchMedia('(max-width: 520px)').matches;
+    const siteMenu = labels.length && compact ? '<select id="siteSel" aria-label="Filter by site" class="' + (sel !== 'all' ? 'on' : '') + '"><option value="all">All sites (' + mine.length + ')</option>' +
+      labels.map(function (l) { return '<option value="' + esc(l) + '"' + (sel === l ? ' selected' : '') + '>' + esc(l) + ' (' + bySite[l] + ')' + (quietSites.indexOf(l) >= 0 ? ' · muted' : '') + '</option>'; }).join('') +
+      (bySite[''] ? '<option value=""' + (sel === '' ? ' selected' : '') + '>Unsorted (' + bySite[''] + ')</option>' : '') + '</select>' : '';
+    const siteChips = labels.length && !compact ? '<div class="chips scroll"><span class="lbl">Site</span>' + siteChip('all', 'Any', mine.length) +
       labels.map(function (l) { return siteChip(l, l, bySite[l]); }).join('') + (bySite[''] ? siteChip('', 'Unsorted', bySite['']) : '') +
       (sel !== 'all' && sel !== '' ? '<button class="tog" data-site-mute="' + esc(sel) + '" aria-pressed="' + (quietSites.indexOf(sel) >= 0) + '">' + (quietSites.indexOf(sel) >= 0 ? 'Unmute ' : 'Mute ') + esc(sel) + ' alerts</button><button class="tog" data-site-rename="' + esc(sel) + '">Rename</button>' : '') + '</div>' : '';
     $('#sources').innerHTML = Array.from(new Set(all.map(function (e) { return e.source; }).concat(Object.values(settings.siteNames || {}), Object.keys(settings.sites || {}).filter(function (h) { return settings.sites[h] === 'on'; }).map(TL.siteName)).filter(Boolean))).sort().map(function (l) { return '<option value="' + esc(l) + '">'; }).join('');
@@ -192,7 +197,7 @@
       (r.length > state.shown ? '<button class="btn ghost" id="more">Show more (' + (r.length - state.shown) + ' left)</button>' : '');
     const qEl = $('#q'), hadFocus = qEl && document.activeElement === qEl, pos = hadFocus ? qEl.selectionStart : 0;
     $('#main').innerHTML = '<div class="bar"><input id="q" type="search" placeholder="Search ' + mine.length + ' ' + w.name + '" aria-label="Search" value="' + esc(state.q) + '">' +
-      '<select id="sort" aria-label="Sort"><option value="interest">Read lately</option><option value="recent">Updated</option><option value="title">A–Z</option><option value="progress">Progress</option></select><button class="btn" id="addBtn">+ Add</button></div>' +
+      siteMenu + '<select id="sort" aria-label="Sort"><option value="interest">Read lately</option><option value="recent">Updated</option><option value="title">A–Z</option><option value="progress">Progress</option></select><button class="btn" id="addBtn">+ Add</button></div>' +
       '<div class="chips scroll">' + chips + '</div>' + siteChips + body;
     $('#sort').value = state.sort;
     if (hadFocus) { const n = $('#q'); n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* search inputs */ } }
@@ -273,6 +278,7 @@
   $('#main').addEventListener('change', async function (ev) {
     const el = ev.target;
     if (el.id === 'sort') { state.sort = el.value; saveView(); render(); return; }
+    if (el.id === 'siteSel') { state.site[state.view] = el.value; state.shown = 60; saveView(); render(); return; }
     const item = el.closest('.item');
     if (!item) { settingsChange(el); return; }
     const id = item.dataset.id, e = all.find(function (x) { return x.id === id; }), a = el.dataset.act;

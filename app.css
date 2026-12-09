@@ -211,3 +211,11 @@ body.popup .hit .row{grid-column:2}
 .sites>.mv{grid-column:1 / -1;display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:4px 0 8px}
 .sites>.mv input{width:240px}
 .sites .row{justify-content:flex-end;flex-wrap:nowrap}
+
+/* site tag: a button that opens the Site box; a changed site asks to be confirmed */
+.meta button.src{all:unset;cursor:pointer;color:var(--muted);border-bottom:1px dotted var(--line)}
+.meta button.src:hover{color:var(--ink);border-bottom-color:var(--muted)}
+.meta button.src:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ask{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:6px;font-size:13px;color:var(--muted)}
+.ask b{color:var(--ink)}
+.ask .btn{padding:3px 10px;font-size:12px}

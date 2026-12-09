@@ -145,9 +145,10 @@
     let h = '<div class="item" data-id="' + esc(e.id) + '" data-k="' + e.kind + '" data-o="' + esc(e.origin) + '"><span class="spine"></span>' + coverHTML(e) +
       '<div class="main"><button class="title" data-act="open" aria-expanded="' + open + '">' + esc(e.title) + '</button>' +
       '<div class="meta">' + (state.status[e.kind] === e.status ? '' : '<span class="pill ' + e.status + '">' + statusLabel(e.kind, e.status) + '</span>') + go +
-      (e.origin ? '<span>' + esc(e.origin) + '</span>' : '') + (TL.siteLabel(e) ? '<span class="src">' + esc(TL.siteLabel(e)) + '</span>' : '') +
+      (e.origin ? '<span>' + esc(e.origin) + '</span>' : '') + (TL.siteLabel(e) ? '<button class="src" data-act="site" title="Change the site">' + esc(TL.siteLabel(e)) + '</button>' : '') +
       after + '<span class="when">' + ago(e.lastRead) + '</span>' +
-      (lately ? '<span title="Read in the last 30 days">' + lately + ' ' + w.unit.toLowerCase() + ' in 30 days</span>' : '') + (quiet ? '<span class="mut">Alerts muted</span>' : '') + (aka ? '<span class="aka">aka ' + esc(aka) + '</span>' : '') + '</div></div>' +
+      (lately ? '<span title="Read in the last 30 days">' + lately + ' ' + w.unit.toLowerCase() + ' in 30 days</span>' : '') + (quiet ? '<span class="mut">Alerts muted</span>' : '') + (aka ? '<span class="aka">aka ' + esc(aka) + '</span>' : '') + '</div>' +
+      (e.siteWas ? '<div class="ask">Now read on <b>' + esc(e.source || e.site) + '</b> (was ' + esc(e.siteWas.source) + '). Keep the new site?<button class="btn" data-act="siteYes">Yes</button><button class="btn ghost" data-act="siteNo">No, ' + esc(e.siteWas.source) + '</button></div>' : '') + '</div>' +
       '<div class="ctr"><button data-act="dec" aria-label="One back">−</button>' +
       '<label class="ch"><small>' + w.unit + '</small><input data-act="set" value="' + fmt(e.progress) + '" inputmode="decimal" aria-label="Progress for ' + esc(e.title) + '">' +
       (e.total ? '<small>of ' + e.total + '</small>' : '') + '</label>' +
@@ -182,7 +183,7 @@
     const siteChips = labels.length ? '<div class="chips scroll"><span class="lbl">Site</span>' + siteChip('all', 'Any', mine.length) +
       labels.map(function (l) { return siteChip(l, l, bySite[l]); }).join('') + (bySite[''] ? siteChip('', 'Unsorted', bySite['']) : '') +
       (sel !== 'all' && sel !== '' ? '<button class="tog" data-site-mute="' + esc(sel) + '" aria-pressed="' + (quietSites.indexOf(sel) >= 0) + '">' + (quietSites.indexOf(sel) >= 0 ? 'Unmute ' : 'Mute ') + esc(sel) + ' alerts</button><button class="tog" data-site-rename="' + esc(sel) + '">Rename</button>' : '') + '</div>' : '';
-    $('#sources').innerHTML = Array.from(new Set(all.map(function (e) { return e.source; }).filter(Boolean))).sort().map(function (l) { return '<option value="' + esc(l) + '">'; }).join('');
+    $('#sources').innerHTML = Array.from(new Set(all.map(function (e) { return e.source; }).concat(Object.values(settings.siteNames || {}), Object.keys(settings.sites || {}).filter(function (h) { return settings.sites[h] === 'on'; }).map(TL.siteName)).filter(Boolean))).sort().map(function (l) { return '<option value="' + esc(l) + '">'; }).join('');
     const r = filtered(kind);
     let body;
     if (!r.length) body = '<div class="empty">' + (mine.length ? 'Nothing matches. Try another filter or search.' : (kind === 'anime'
@@ -252,6 +253,11 @@
       if (a === 'inc') bump(id, 1);
       else if (a === 'dec') bump(id, -1);
       else if (a === 'open') { state.open = state.open === id ? null : id; render(); }
+      else if (a === 'site') { state.open = id; render(); const box = document.querySelector('.item[data-id="' + id + '"] [data-act="source"]'); if (box) { box.focus(); box.select(); } }
+      else if (a === 'siteYes' || a === 'siteNo') {
+        const r = await send({ type: 'siteAnswer', id: id, keep: a === 'siteYes' });
+        if (r && r.ok) toast('Filed under ' + r.source);
+      }
       else if (a === 'mute') {
         const e = all.find(function (x) { return x.id === id; });
         if (e) { await send({ type: 'patch', id: id, patch: { muted: !e.muted }, touch: false }); toast(e.muted ? 'Alerts back on for this series' : 'Alerts muted for this series'); }
@@ -279,7 +285,7 @@
     } else if (a === 'status') { await send({ type: 'patch', id: id, patch: { status: el.value } }); toast('Moved to ' + statusLabel(e.kind, el.value).toLowerCase()); }
     else if (a === 'score') await send({ type: 'patch', id: id, patch: { score: Number(el.value) || 0 } });
     else if (a === 'total') { const n = parseFloat(el.value); await send({ type: 'patch', id: id, patch: { total: isNaN(n) || n <= 0 ? null : n } }); }
-    else if (a === 'source') { const v = el.value.trim(); await send({ type: 'patch', id: id, patch: { source: v } }); toast(v ? 'Filed under ' + v : 'Site label cleared'); }
+    else if (a === 'source') { const v = el.value.trim(); await send({ type: 'patch', id: id, patch: { source: v, siteWas: null } }); toast(v ? 'Filed under ' + v : 'Site label cleared'); }
     el.blur();
   });
   $('#main').addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && ev.target.dataset.act) ev.target.blur(); });

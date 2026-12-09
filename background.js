@@ -160,6 +160,15 @@ function sourceFor(c, host) {
   return TL.guessSource(host, Array.from(labels));
 }
 
+// The tag for a site: the name it already has, else a new one made from its address, saved so the Site filter uses it.
+async function siteTag(c, host) {
+  const known = sourceFor(c, host);
+  if (known) return known;
+  const name = TL.siteName(host);
+  if (name) await saveSettings({ siteNames: Object.assign({}, c.settings.siteNames, { [host]: name }) });
+  return name;
+}
+
 // The series page and the "next" link the page itself offered, kept only when they are on the same site.
 function setLinks(n, ctx, number) {
   const host = TL.hostOf(ctx.url), L = ctx.links || {};
@@ -184,7 +193,16 @@ async function apply(id, number, ctx) {
   }
   const newHost = ctx.url ? ctx.host || TL.hostOf(ctx.url) : '';
   if (newHost && e.site && e.site !== newHost && SF.sameBrand(e.site, newHost)) await moveSite(e.site, newHost, 'read'); // the site moved: take the rest along
-  if (ctx.url) { n.lastUrl = ctx.url; n.site = newHost; if (!n.source) n.source = sourceFor(c, n.site); setLinks(n, ctx, number); }
+  if (ctx.url) {
+    // read on a site it was not filed under: the site tag follows you there ("Gen Z" -> "Rokari Comics")
+    const other = e.site ? e.site !== newHost && !SF.sameBrand(e.site, newHost) : !!e.source && !TL.guessSource(newHost, [e.source]) && (c.settings.siteNames || {})[newHost] !== e.source;
+    if (!n.source || other) {
+      const tag = await siteTag(c, newHost);
+      if (other && e.source && tag && tag !== e.source) n.siteWas = e.siteWas || { source: e.source, site: e.site || '' }; // changed by itself: asked to confirm
+      n.source = tag;
+    }
+    n.lastUrl = ctx.url; n.site = newHost; setLinks(n, ctx, number);
+  }
   if (n.next && number >= n.next.number) delete n.next;
   if (ctx.altTitle) {
     const k = TL.norm(ctx.altTitle);
@@ -193,7 +211,18 @@ async function apply(id, number, ctx) {
   await putMany([n]);
   if (ctx.host) await setSite(ctx.host, 'on');
   await malMark(n, e);
-  return { ok: true, prev: prev, entry: n };
+  return { ok: true, prev: prev, entry: n, siteChange: n.siteWas && !(e.siteWas && e.source === n.source) ? { from: n.siteWas.source, to: n.source } : null };
+}
+
+// Your answer to "Moved to Rokari Comics?": yes keeps the new tag, no puts the old one back.
+async function siteAnswer(id, keep) {
+  const c = await db(), e = c.entries.get(id);
+  if (!e || !e.siteWas) return { ok: false };
+  const n = Object.assign({}, e, { updatedAt: Date.now() });
+  if (!keep) n.source = e.siteWas.source;
+  delete n.siteWas;
+  await putMany([n]);
+  return { ok: true, source: n.source };
 }
 
 async function addNew(f, ctx) {
@@ -1027,6 +1056,7 @@ async function handle(msg, sender) {
       if (res.ok) later(fetchCovers);
       return res;
     }
+    case 'siteAnswer': return siteAnswer(msg.id, !!msg.keep);
     case 'undo': {
       const c = await db();
       if (msg.created) { const e = c.entries.get(msg.id); if (e) await ghGone(e); c.entries.delete(msg.id); index = null; await chrome.storage.local.remove('e:' + msg.id); }
@@ -1042,6 +1072,7 @@ async function handle(msg, sender) {
       if (!e) return { ok: false };
       const n = Object.assign({}, e, msg.patch, msg.touch === false ? {} : { updatedAt: Date.now() });
       if (n.next && (n.progress || 0) >= n.next.number) delete n.next;
+      if (n.siteWas === null) delete n.siteWas; // you set the site yourself: no question left
       await putMany([n]);
       await malMark(n, e);
       return { ok: true };

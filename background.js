@@ -549,10 +549,11 @@ function textOf(html, re) {
 }
 // A page from another site. When the site turns Shelf away (its "checking your browser" wall), an open tab on that
 // site fetches it instead, as you. A redirect to another address of the same site is a site move.
+const PAGE_ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'; // what the browser itself asks for; some site checks turn other requests away
 async function getPage(url) {
   let r, html = '';
   try {
-    r = await fetch(url, { credentials: 'include', redirect: 'follow', signal: AbortSignal.timeout(15000) });
+    r = await fetch(url, { credentials: 'include', redirect: 'follow', headers: { Accept: PAGE_ACCEPT }, signal: AbortSignal.timeout(15000) });
     if (r.ok || r.status === 403 || r.status === 503) html = (await r.text()).slice(0, 800000);
   } catch (err) { r = null; }
   if (!r || SF.challenged(r.status, html)) {

@@ -221,14 +221,26 @@
     im.replaceWith(ph);
   }, true);
 
+  function roll(id, n, d) { // the number changes the moment you press, rolling the way it moved
+    const box = document.querySelector('.item[data-id="' + CSS.escape(id) + '"] input[data-act=set]');
+    if (!box) return;
+    box.value = fmt(n);
+    box.style.animationDelay = '';
+    box.classList.remove('up', 'down'); void box.offsetWidth; box.classList.add(d > 0 ? 'up' : 'down');
+    rolled = { id: id, d: d, t: performance.now() };
+  }
+  const pending = new Map(); // presses not saved yet, so quick taps add up
   async function bump(id, d) {
     const e = all.find(function (x) { return x.id === id; });
     if (!e) return;
-    const n = Math.max(0, r1((e.progress || 0) + d));
+    const from = pending.has(id) ? pending.get(id) : (e.progress || 0);
+    const n = Math.max(0, r1(from + d));
+    if (n === from) return;
+    pending.set(id, n);
+    roll(id, n, d);
     const res = d > 0 ? await send({ type: 'apply', id: id, number: n }) : await send({ type: 'patch', id: id, patch: { progress: n } });
-    if (!res.ok) { toast(res.error || 'That change was not saved. Try again.'); return; }
-    const row = document.querySelector('.item[data-id="' + CSS.escape(id) + '"]');
-    if (row) { row.querySelector('input[data-act=set]').value = fmt(n); row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); }
+    if (pending.get(id) === n) pending.delete(id);
+    if (!res || !res.ok) { pending.delete(id); roll(id, e.progress || 0, -d); toast((res && res.error) || 'That change was not saved. Try again.'); }
   }
 
   $('#main').addEventListener('click', async function (ev) {
@@ -257,7 +269,7 @@
       const id = item.dataset.id, a = b.dataset.act;
       if (a === 'inc') bump(id, 1);
       else if (a === 'dec') bump(id, -1);
-      else if (a === 'open') { state.open = state.open === id ? null : id; render(); }
+      else if (a === 'open') { state.open = state.open === id ? null : id; opening = state.open; render(); }
       else if (a === 'site') { state.open = id; render(); const box = document.querySelector('.item[data-id="' + id + '"] [data-act="source"]'); if (box) { box.focus(); box.select(); } }
       else if (a === 'siteYes' || a === 'siteNo') {
         const r = await send({ type: 'siteAnswer', id: id, keep: a === 'siteYes' });
@@ -750,6 +762,7 @@
       if (res) page = Object.assign({ tabId: tabs[0].id }, res);
     } catch (e) { page = null; } // browser pages and the web store cannot be read
   }
+  let rolled = null; // the last + / - press, so the redraw that follows keeps its number rolling
   function renderNow() {
     const box = $('#now');
     if (!page || !page.host) { box.hidden = true; return; }
@@ -870,20 +883,47 @@
   });
   document.addEventListener('click', function (ev) { if (!ev.target.closest('#muteMenu')) { $('#muteMenu').hidden = true; } });
 
+  let opening = null, entering = false;
+  const thumb = document.createElement('span');
+  thumb.className = 'thumb'; thumb.setAttribute('aria-hidden', 'true');
+  $('#tabs').prepend(thumb);
+  function placeThumb(instant) { // the segmented control's highlight slides to the current section
+    const b = $('#tabs button[aria-current="true"]');
+    if (!b) { thumb.style.width = '0'; return; }
+    if (instant) $('#tabs').classList.add('instant');
+    thumb.style.transform = 'translateX(' + b.offsetLeft + 'px)';
+    thumb.style.width = b.offsetWidth + 'px';
+    if (instant) { void thumb.offsetWidth; $('#tabs').classList.remove('instant'); }
+  }
+  window.addEventListener('resize', function () { placeThumb(true); });
+  const edge = function () { document.body.classList.toggle('scrolled', window.scrollY > 2); };
+  window.addEventListener('scroll', edge, { passive: true });
+
   function render() {
     renderBell();
+    const first = !thumb.style.width;
     document.querySelectorAll('#tabs button').forEach(function (b) { b.setAttribute('aria-current', String(b.dataset.view === state.view)); });
+    placeThumb(first);
     renderNotice();
     if (state.view === 'stats') $('#main').innerHTML = recapHTML() + statsFor('manga') + statsFor('anime');
     else if (state.view === 'settings') renderSettings();
     else renderList();
     renderNow();
+    if (opening) { const d = document.querySelector('.item[data-id="' + CSS.escape(opening) + '"] .detail'); if (d) d.classList.add('opening'); opening = null; }
+    if (rolled) { // a redraw in the middle of a roll carries on from where it was, instead of starting over
+      const left = performance.now() - rolled.t, box = document.querySelector('.item[data-id="' + CSS.escape(rolled.id) + '"] input[data-act=set]');
+      if (left < 260 && box) { box.style.animationDelay = (-left) + 'ms'; box.classList.add(rolled.d > 0 ? 'up' : 'down'); } else rolled = null;
+    }
+    pending.forEach(function (n, id) { const box = document.querySelector('.item[data-id="' + CSS.escape(id) + '"] input[data-act=set]'); if (box) box.value = fmt(n); }); // a redraw mid-save keeps what you pressed
+    if (entering) { entering = false; const m = $('#main'); m.classList.remove('enter'); void m.offsetWidth; m.classList.add('enter'); }
+    edge();
   }
   $('#tabs').addEventListener('click', function (ev) {
     const b = ev.target.closest('button[data-view]'); if (!b) return;
     if (b.dataset.view === 'settings' && isPopup) { chrome.tabs.create({ url: chrome.runtime.getURL('app.html#settings') }); window.close(); return; }
+    if (b.dataset.view === state.view) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; } // tapping the current section goes back to the top
     state.view = b.dataset.view; state.shown = 60; state.open = null; state.q = '';
-    saveView(); render(); window.scrollTo(0, 0);
+    entering = true; saveView(); render(); window.scrollTo(0, 0);
   });
   $('#expand').addEventListener('click', function () { chrome.tabs.create({ url: chrome.runtime.getURL('app.html') }); window.close(); });
 

@@ -8,7 +8,28 @@
   let data = {};
   try { data = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { data = {}; }
   let timer = null;
-  const flush = function () { clearTimeout(timer); timer = null; try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { console.error('Shelf: browser storage is full', e); } };
+  // If this browser will not keep Shelf's data (storage full, or private browsing), say so on screen: the list
+  // still syncs to GitHub from this page, but changes made here would be gone when the page closes.
+  let hushed = false; // dismissed: not shown again until saving works and then fails again
+  const warn = function (err) {
+    let el = document.getElementById('storageWarn');
+    if (!err) { hushed = false; if (el) el.remove(); return; }
+    if (el || hushed || !document.body) return;
+    const full = err && (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED' || err.code === 22);
+    el = document.createElement('div');
+    el.id = 'storageWarn'; el.setAttribute('role', 'alert');
+    el.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:30;display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:12px;background:#B7791F;color:#fff;font:14px/1.4 -apple-system,system-ui,sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.3)';
+    el.innerHTML = '<div style="flex:1"><b>Shelf could not save on this device.</b> ' + (full ? 'This browser\u2019s storage for Shelf is full.' : 'This browser is not letting Shelf keep data (private browsing does this).') +
+      ' Changes still sync to GitHub while you are connected, but anything not synced yet is lost when you close this page.' + (full ? ' Freeing space in the browser\u2019s website data for this site fixes it.' : '') + '</div>' +
+      '<button type="button" aria-label="Dismiss" style="border:0;background:rgba(255,255,255,.2);color:#fff;border-radius:8px;padding:4px 9px;font:inherit;cursor:pointer">OK</button>';
+    el.querySelector('button').addEventListener('click', function () { hushed = true; el.remove(); });
+    document.body.appendChild(el);
+  };
+  const flush = function () {
+    clearTimeout(timer); timer = null;
+    try { localStorage.setItem(KEY, JSON.stringify(data)); warn(null); }
+    catch (e) { console.error('Shelf: could not save to browser storage', e); warn(e); }
+  };
   const persist = function () { if (!timer) timer = setTimeout(flush, 250); };
   addEventListener('pagehide', flush);
   document.addEventListener('visibilitychange', function () { if (document.hidden) flush(); });

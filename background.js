@@ -80,7 +80,11 @@ async function ghSync() {
       });
       const got = res.m.put.length + res.m.del.length;
       if (remote.doc && GH.same(remote.doc, res.m.doc)) {
-        if (res.gone.length) await chrome.storage.local.remove('ghGone');
+        if (res.gone.length) { // only the deletions this sync carried: one made meanwhile still has to go out
+          const left = (await chrome.storage.local.get('ghGone')).ghGone || {};
+          res.gone.forEach(function (k) { delete left[k]; });
+          await chrome.storage.local.set({ ghGone: left });
+        }
         await ghState({ at: Date.now(), ok: true, error: '', got: got ? Date.now() : undefined, gotCount: got || undefined, count: Object.keys(res.m.doc.e).length, by: remote.doc.by || '', when: remote.doc.u || 0 });
         return { ok: true, got: got, sent: false };
       }
@@ -113,10 +117,16 @@ async function ghConnect(repoText, token, path) {
   const cfg = { owner: r.owner, repo: r.repo, path: (path || 'shelf.json').replace(/^\/+/, '') };
   const info = await GH.check(cfg, token);
   cfg.branch = info.branch;
+  const was = await chrome.storage.local.get(['ghToken', 'ghState']), wasCfg = (await db()).settings.gh || null;
   await chrome.storage.local.set({ ghToken: token });
   await enqueue(function () { return saveSettings({ gh: cfg }); });
   const res = await ghSync();
-  if (!res.ok) throw new Error(res.error);
+  if (!res.ok) { // the first sync failed: keep the connection that was there before, not a half-made one
+    if (was.ghToken) await chrome.storage.local.set({ ghToken: was.ghToken }); else await chrome.storage.local.remove('ghToken');
+    if (was.ghState) await chrome.storage.local.set({ ghState: was.ghState }); else await chrome.storage.local.remove('ghState');
+    await enqueue(function () { return saveSettings({ gh: wasCfg }); });
+    throw new Error(res.error);
+  }
   return { private: info.private, got: res.got };
 }
 async function setSite(host, value) {
@@ -183,7 +193,7 @@ async function apply(id, number, ctx) {
   const c = await db(), e = c.entries.get(id);
   if (!e || !(number >= 0)) return { ok: false };
   const prev = Object.assign({}, e);
-  const n = Object.assign({}, e, { progress: number, updatedAt: Date.now() });
+  let n = Object.assign({}, e, { progress: number, updatedAt: Date.now() });
   if (number > (e.progress || 0)) {
     n.lastRead = TL.today();
     n.status = n.total && number >= n.total ? 'completed' : 'current';
@@ -192,7 +202,10 @@ async function apply(id, number, ctx) {
     n.log = TL.logRead(e.log, e.progress == null || d > 5 ? 1 : Math.round(d * 10) / 10);
   }
   const newHost = ctx.url ? ctx.host || TL.hostOf(ctx.url) : '';
-  if (newHost && e.site && e.site !== newHost && SF.sameBrand(e.site, newHost)) await moveSite(e.site, newHost, 'read'); // the site moved: take the rest along
+  if (newHost && e.site && e.site !== newHost && SF.sameBrand(e.site, newHost)) { // the site moved: take the rest along
+    await moveSite(e.site, newHost, 'read');
+    n = moveRow(n, e.site, newHost); // and this copy too, or saving it would put the old address back
+  }
   if (ctx.url) {
     // read on a site it was not filed under: the site tag follows you there ("Gen Z" -> "Rokari Comics")
     const other = e.site ? e.site !== newHost && !SF.sameBrand(e.site, newHost) : !!e.source && !TL.guessSource(newHost, [e.source]) && (c.settings.siteNames || {})[newHost] !== e.source;
@@ -245,11 +258,7 @@ async function addNew(f, ctx) {
 /* ---------- imports ---------- */
 
 // Key-order-independent fingerprint, so an identical row is never counted (or written) as a change.
-function canon(v) {
-  if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
-  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map(function (k) { return JSON.stringify(k) + ':' + canon(v[k]); }).join(',') + '}';
-  return JSON.stringify(v === undefined ? null : v);
-}
+const canon = GH.canon;
 
 // Merge incoming rows into the list. Rows match an existing entry by MAL id, then by exact title.
 async function mergeItems(items, opts) {
@@ -383,7 +392,7 @@ async function malImport(user, kind) {
   for (let off = 0; off < 9000; off += 300) {
     let r;
     try {
-      r = await fetch('https://myanimelist.net/' + kind + 'list/' + encodeURIComponent(user) + '/load.json?offset=' + off + '&status=7', { credentials: 'omit' });
+      r = await fetch('https://myanimelist.net/' + kind + 'list/' + encodeURIComponent(user) + '/load.json?offset=' + off + '&status=7', { credentials: 'omit', signal: AbortSignal.timeout(30000) });
     } catch (e) { throw new Error('Could not reach MyAnimeList. Check your connection and try again.'); }
     if (!r.ok) throw new Error(r.status === 400 || r.status === 403 || r.status === 404
       ? 'MyAnimeList would not share that list. Check the username and that the list is public.'
@@ -636,6 +645,8 @@ const metaImage = function (html) {
 // next chapter's own page. Returns { found: true, number, url, latest } / { found: false } / null (cannot tell).
 const probe = function (e) { return TL.probe(e, getPage); };
 
+// A check that only confirms what is already known keeps the earlier time for this long, so it changes nothing and syncs nothing.
+const KEEP_AT = 12 * 36e5;
 // Records what a check found. Returns the entry when there is something new to tell the user about.
 async function markNext(id, res) {
   const c = await db(), e = c.entries.get(id);
@@ -643,7 +654,9 @@ async function markNext(id, res) {
   const n = Object.assign({}, e);
   let isNew = false;
   if (res.unknown) { // could not tell: keep what is known, note why
-    n.chk = { at: Date.now(), why: String(res.why || '').slice(0, 60) };
+    const why = String(res.why || '').slice(0, 60);
+    if (e.chk && e.chk.why === why) return null; // the same failure as last time: nothing new to save or sync
+    n.chk = { at: Date.now(), why: why };
     await putMany([n]);
     return null;
   }
@@ -653,6 +666,7 @@ async function markNext(id, res) {
     if (res.locked) { nx.locked = true; if (res.freeAt) nx.freeAt = res.freeAt; } // out, but paid or on a timer: wait for it
     if (res.pg) nx.pg = true; // its own page was opened and is readable (or showed the lock)
     const was = e.next && e.next.number === nx.number ? e.next : null;
+    if (was && was.at && Date.now() - was.at < KEEP_AT) nx.at = was.at; // the same chapter seen again: keep the time unless it is old, so the check alone does not sync
     // News only if it appeared after you were caught up, or the site's latest chapter went up since the last look,
     // or it was locked. Otherwise it was already out and you are simply catching up: a link, but no alert.
     const fresh = !!res.locked || (was ? !!was.locked || !was.backlog : (e.upTo && e.upTo.n === (e.progress || 0)) || (e.seen != null && nx.latest > e.seen));
@@ -662,10 +676,16 @@ async function markNext(id, res) {
     isNew = !res.locked && fresh && (!was || !!was.locked); // newly out, or just became free
   }
   else if (!res.found) { // checked: nothing newer yet
-    n.upTo = { n: e.progress || 0, at: Date.now() }; n.seen = Math.max(e.seen || 0, e.progress || 0);
+    const keep = e.upTo && e.upTo.n === (e.progress || 0) && Date.now() - e.upTo.at < KEEP_AT && !(TL.expect(e) || {}).due; // a recent "nothing newer" stays as it is
+    n.upTo = keep ? e.upTo : { n: e.progress || 0, at: Date.now() }; n.seen = Math.max(e.seen || 0, e.progress || 0);
     if (e.lastRead === TL.today()) { const day = TL.dayNum(); n.rel = (e.rel || []).filter(function (d) { return d !== day; }).concat([day]).slice(-8); } // read today and caught up: a point on its release rhythm
   }
-  if (res.cad && res.cad.iv > 0) n.cad = { iv: Number(res.cad.iv), last: Number(res.cad.last), upTo: Number(res.cad.upTo) };
+  if (res.cad && res.cad.iv > 0) {
+    const cad = { iv: Number(res.cad.iv), last: Number(res.cad.last), upTo: Number(res.cad.upTo) };
+    // "3 days ago" on a page gives a slightly different time on every look: the same rhythm stays as it was
+    const same = e.cad && e.cad.iv === cad.iv && e.cad.upTo === cad.upTo && Math.abs(e.cad.last - cad.last) < 864e5;
+    if (!same) n.cad = cad;
+  }
   if (res.image && !n.image && c.settings.covers !== false) n.image = res.image;
   if (canon(n) === canon(e)) return null;
   await putMany([n]);
@@ -727,6 +747,18 @@ async function checkOne(id) {
 }
 
 const sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+// A series Shelf can look at for new chapters.
+const checkable = function (e) {
+  return e.status === 'current' && (e.lastUrl || e.seriesUrl) && !(e.total && (e.progress || 0) >= e.total) &&
+    (e.seriesUrl || e.nextUrl || TL.seriesUrl(e.lastUrl) || TL.nextUrl(e.lastUrl, 1));
+};
+// When a locked chapter with a free time is looked at: at that time, then, while it still shows locked or cannot be
+// read, after 1 hour, then twice as long since it should have turned free each time, at most every 12 hours.
+const lockedRetryAt = function (e, last) {
+  const f = e.next.freeAt;
+  if (!last || last < f) return f;
+  return last + Math.min(12 * 36e5, Math.max(36e5, 2 * (last - f)));
+};
 let checking = false;
 // Checks the series you are reading, least recently checked first. Only series saved from a site at least once can be checked.
 async function runCheck(limit, manual) {
@@ -739,10 +771,9 @@ async function runCheck(limit, manual) {
     const list0 = Array.from(c.entries.values()).filter(function (e) {
       const waiting = e.next && e.next.number > (e.progress || 0);
       // one that is out but locked gets looked at again: once its timer is up, or twice a day when the site gave no time
-      const recheck = waiting && (e.next.locked ? (e.next.freeAt ? now >= e.next.freeAt : now - (e.next.at || 0) > 12 * 36e5 || manual)
+      const recheck = waiting && (e.next.locked ? (e.next.freeAt ? now >= lockedRetryAt(e, checks[e.id]) : now - (e.next.at || 0) > 12 * 36e5 || manual)
         : !e.next.pg && now - (e.next.at || 0) > 36e5); // found before Shelf opened the chapter's own page: confirm it once
-      return e.status === 'current' && (e.lastUrl || e.seriesUrl) && (!waiting || recheck) &&
-        !(e.total && (e.progress || 0) >= e.total) && (e.seriesUrl || e.nextUrl || TL.seriesUrl(e.lastUrl) || TL.nextUrl(e.lastUrl, 1));
+      return (!waiting || recheck) && checkable(e);
     });
     const dueOf = new Map(list0.map(function (e) { return [e.id, dueNow(e) ? 1 : 0]; })); // worked out once, not on every comparison
     const list = list0.sort(function (a, b) { return (b.next && b.next.locked ? 1 : 0) - (a.next && a.next.locked ? 1 : 0) || dueOf.get(b.id) - dueOf.get(a.id) || (checks[a.id] || 0) - (checks[b.id] || 0) || (b.updatedAt || 0) - (a.updatedAt || 0); }).slice(0, limit); // locked first, then least recently checked, then most recently read
@@ -765,7 +796,8 @@ async function runCheck(limit, manual) {
     // come back when the next timed chapter turns free, or the next expected release is due
     let due = 0;
     c.entries.forEach(function (e) {
-      let f = e.next && e.next.locked && e.next.number > (e.progress || 0) ? e.next.freeAt : 0;
+      if (!checkable(e)) return; // nothing to look at: no reason to wake up for it
+      let f = e.next && e.next.locked && e.next.number > (e.progress || 0) && e.next.freeAt ? lockedRetryAt(e, checks[e.id]) : 0;
       if (!f && (e.cad || e.rel || e.log) && e.lastUrl) { const x = TL.expect(e); if (x && !x.due) f = x.at; }
       if (f && (!due || f < due)) due = f;
     });
@@ -811,7 +843,7 @@ const MAL_STATUS = { anime: { current: 'watching', completed: 'completed', on_ho
   manga: { current: 'reading', completed: 'completed', on_hold: 'on_hold', dropped: 'dropped', planning: 'plan_to_read' } };
 async function malToken(body) {
   const r = await fetch('https://myanimelist.net/v1/oauth2/token', { method: 'POST', credentials: 'omit',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body).toString() });
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body).toString(), signal: AbortSignal.timeout(20000) });
   let j = null;
   try { j = await r.json(); } catch (e) { /* not JSON */ }
   if (!r.ok || !j || !j.access_token) throw new Error('MyAnimeList did not accept the sign-in' + (j && (j.message || j.error) ? ' (' + (j.message || j.error) + ')' : '') + '. Check the Client ID and the redirect address.');
@@ -825,7 +857,7 @@ async function malConnect(clientId) {
   if (!chrome.identity) throw new Error('This browser does not allow the sign-in window.');
   const redirect = chrome.identity.getRedirectURL();
   const verifier = Array.from(crypto.getRandomValues(new Uint8Array(48))).map(function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
-  const state = verifier.slice(0, 16);
+  const state = Array.from(crypto.getRandomValues(new Uint8Array(16))).map(function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); // its own random value, never part of the verifier
   let back;
   try {
     back = await chrome.identity.launchWebAuthFlow({ interactive: true, url: 'https://myanimelist.net/v1/oauth2/authorize?response_type=code&client_id=' + encodeURIComponent(clientId) +
@@ -1136,11 +1168,11 @@ async function handle(msg, sender) {
         const home = (chrome.runtime.getManifest().homepage_url || ''), m = /github\.com\/([^/]+)\/([^/#?]+)/.exec(home);
         if (!m) return { ok: false };
         const url = 'https://api.github.com/repos/' + m[1] + '/' + m[2] + '/releases/latest';
-        let r = await fetch(url, { cache: 'no-store', credentials: 'omit' }), priv = false;
+        let r = await fetch(url, { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(20000) }), priv = false;
         if (!r.ok) { // a private repo: ask with the GitHub sync token (Contents: read covers releases)
           const t = (await chrome.storage.local.get('ghToken')).ghToken;
           if (!t) return { ok: false };
-          r = await fetch(url, { cache: 'no-store', credentials: 'omit', headers: { Authorization: 'Bearer ' + t, Accept: 'application/vnd.github+json' } });
+          r = await fetch(url, { cache: 'no-store', credentials: 'omit', headers: { Authorization: 'Bearer ' + t, Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(20000) });
           if (!r.ok) return { ok: false };
           priv = true;
         }
@@ -1204,8 +1236,16 @@ async function handle(msg, sender) {
 // One message at a time, so two tabs can never interleave a read-modify-write.
 let queue = Promise.resolve();
 function enqueue(fn) { const p = queue.then(fn); queue = p.catch(function () {}); return p; }
+// What a content script on a web page may ask for. Settings, sync, tokens and the rest only come from Shelf's own pages.
+const FROM_PAGES = ['page', 'apply', 'add', 'probed', 'seriesAt', 'site', 'siteAnswer', 'undo', 'crDue', 'crFailed', 'crImportNow'];
+const fromWebPage = function (sender) {
+  if (!sender || !sender.tab || WEB) return false;
+  return !String(sender.url || '').startsWith(chrome.runtime.getURL(''));
+};
 chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (!msg || !msg.type) return false;
+  if (sender && sender.id && chrome.runtime.id && sender.id !== chrome.runtime.id) return false; // another extension
+  if (fromWebPage(sender) && FROM_PAGES.indexOf(msg.type) < 0) { sendResponse({ ok: false, error: 'Not allowed from a web page.' }); return false; }
   if (msg.type === 'ghConnect') { // talks to GitHub first, so it must not hold up the queue
     ghConnect(msg.repo, msg.token, msg.path).then(function (r) { sendResponse(Object.assign({ ok: true }, r)); }, function (e) { sendResponse({ ok: false, error: e.message }); });
     return true;

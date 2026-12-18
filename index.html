@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Shelf</title>
 <link rel="stylesheet" href="app.css">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; connect-src 'self' https:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -45,7 +46,7 @@
 <datalist id="titles"></datalist>
 <datalist id="sources"></datalist>
 <script src="shim.js"></script>
-<script>self.SHELF_VERSION = "1.11.0";</script>
+<script src="version.js"></script>
 <script src="lib/core.js"></script>
 <script src="lib/gh.js"></script>
 <script src="lib/find.js"></script>

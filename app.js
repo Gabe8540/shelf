@@ -132,31 +132,32 @@
       .filter(function (l) { return l[1] && /^https?:\/\//.test(l[1]); })
       .map(function (l) { return '<a href="' + esc(l[1]) + '" target="_blank" rel="noopener">' + l[0] + '</a>'; }).join('');
     let go = '', after = '';
-    const eta = nx && nx.eta ? ' · ' + w.unit + ' ' + nx.eta.number + ' likely ' + TL.whenText(nx.eta.at) : '';
+    const eta = nx && nx.eta ? ' · ' + w.unit + ' ' + esc(nx.eta.number) + ' likely ' + TL.whenText(nx.eta.at) : '';
     if (nx && nx.type === 'none') go = '<span class="utd">Up to date' + eta + '</span>';
-    else if (nx && nx.type === 'due') go = '<a class="duep" href="' + esc(nx.url) + '" target="_blank" rel="noopener" title="Estimated from its usual release gap. Opens the series page, where Shelf confirms it.">' + w.unit + ' ' + nx.number + ' probably out</a>';
+    else if (nx && nx.type === 'due') go = '<a class="duep" href="' + esc(nx.url) + '" target="_blank" rel="noopener" title="Estimated from its usual release gap. Opens the series page, where Shelf confirms it.">' + w.unit + ' ' + esc(nx.number) + ' probably out</a>';
     else if (nx) {
       const more = nx.type === 'new' && nx.latest > nx.number ? ' (+' + Math.round(nx.latest - nx.number) + ')' : '';
-      const text = nx.type === 'new' ? 'New: ' + w.unit + ' ' + nx.number + more : nx.type === 'locked' ? w.unit + ' ' + nx.number + ' ' + TL.waitText(nx.freeAt) : nx.type === 'next' ? 'Next: ' + w.unit + ' ' + nx.number : 'Continue';
+      const num = esc(nx.number);
+      const text = nx.type === 'new' ? 'New: ' + w.unit + ' ' + num + more : nx.type === 'locked' ? w.unit + ' ' + num + ' ' + TL.waitText(nx.freeAt) : nx.type === 'next' ? 'Next: ' + w.unit + ' ' + num : 'Continue';
       if (nx.type === 'continue' && eta) after = '<span class="utd soon">' + eta.slice(3) + '</span>';
-      go = '<a class="' + (nx.type === 'new' ? 'new' : nx.type === 'locked' ? 'lockp' : 'nxt') + '" href="' + esc(nx.url) + '" target="_blank" rel="noopener" title="' + (nx.type === 'locked' ? 'Out, but not free yet. You get the alert when it is.' : (nx.type === 'continue' ? 'Open the page you last read' : 'Open ' + w.unit + ' ' + nx.number + ' (confirmed out)')) + '">' + text + '</a>';
+      go = '<a class="' + (nx.type === 'new' ? 'new' : nx.type === 'locked' ? 'lockp' : 'nxt') + '" href="' + esc(nx.url) + '" target="_blank" rel="noopener" title="' + (nx.type === 'locked' ? 'Out, but not free yet. You get the alert when it is.' : (nx.type === 'continue' ? 'Open the page you last read' : 'Open ' + w.unit + ' ' + num + ' (confirmed out)')) + '">' + text + '</a>';
     }
     const quiet = e.muted || siteMuted(e);
-    let h = '<div class="item" data-id="' + esc(e.id) + '" data-k="' + e.kind + '" data-o="' + esc(e.origin) + '"><span class="spine"></span>' + coverHTML(e) +
+    let h = '<div class="item" data-id="' + esc(e.id) + '" data-k="' + esc(e.kind) + '" data-o="' + esc(e.origin) + '"><span class="spine"></span>' + coverHTML(e) +
       '<div class="main"><button class="title" data-act="open" aria-expanded="' + open + '">' + esc(e.title) + '</button>' +
-      '<div class="meta">' + (state.status[e.kind] === e.status ? '' : '<span class="pill ' + e.status + '">' + statusLabel(e.kind, e.status) + '</span>') + go +
+      '<div class="meta">' + (state.status[e.kind] === e.status ? '' : '<span class="pill ' + esc(e.status) + '">' + statusLabel(e.kind, e.status) + '</span>') + go +
       (e.origin ? '<span>' + esc(e.origin) + '</span>' : '') + (TL.siteLabel(e) ? '<button class="src" data-act="site" title="Change the site">' + esc(TL.siteLabel(e)) + '</button>' : '') +
       after + '<span class="when">' + ago(e.lastRead) + '</span>' +
       (lately ? '<span title="Read in the last 30 days">' + lately + ' ' + w.unit.toLowerCase() + ' in 30 days</span>' : '') + (quiet ? '<span class="mut">Alerts muted</span>' : '') + (aka ? '<span class="aka">aka ' + esc(aka) + '</span>' : '') + '</div>' +
       (e.siteWas ? '<div class="ask">Now read on <b>' + esc(e.source || e.site) + '</b> (was ' + esc(e.siteWas.source) + '). Keep the new site?<button class="btn" data-act="siteYes">Yes</button><button class="btn ghost" data-act="siteNo">No, ' + esc(e.siteWas.source) + '</button></div>' : '') + '</div>' +
       '<div class="ctr"><button data-act="dec" aria-label="One back">−</button>' +
-      '<label class="ch"><small>' + w.unit + '</small><input data-act="set" value="' + fmt(e.progress) + '" inputmode="decimal" aria-label="Progress for ' + esc(e.title) + '">' +
-      (e.total ? '<small>of ' + e.total + '</small>' : '') + '</label>' +
+      '<label class="ch"><small>' + w.unit + '</small><input data-act="set" value="' + esc(fmt(e.progress)) + '" inputmode="decimal" aria-label="Progress for ' + esc(e.title) + '">' +
+      (e.total ? '<small>of ' + esc(e.total) + '</small>' : '') + '</label>' +
       '<button class="plus" data-act="inc" aria-label="Log the next one">+</button></div>';
     if (open) {
       h += '<div class="detail"><label>Status <select data-act="status">' + STATUSES.map(function (s) { return '<option value="' + s + '"' + (s === e.status ? ' selected' : '') + '>' + statusLabel(e.kind, s) + '</option>'; }).join('') + '</select></label>' +
         '<label>Score <select data-act="score"><option value="0">–</option>' + [10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map(function (n) { return '<option' + (n === e.score ? ' selected' : '') + '>' + n + '</option>'; }).join('') + '</select></label>' +
-        '<label>Total <input data-act="total" value="' + (e.total || '') + '" inputmode="numeric" placeholder="?"></label>' +
+        '<label>Total <input data-act="total" value="' + esc(e.total || '') + '" inputmode="numeric" placeholder="?"></label>' +
         '<label>Site <input class="wide" data-act="source" list="sources" value="' + esc(e.source || '') + '" placeholder="' + esc(e.site || 'e.g. Asura') + '"></label>' +
         '<button class="tog" data-act="mute" aria-pressed="' + !!e.muted + '">' + (e.muted ? 'Unmute alerts' : 'Mute alerts') + '</button>' +
         links + '<button class="del" data-act="del">Remove</button>' +
@@ -270,7 +271,7 @@
       if (a === 'inc') bump(id, 1);
       else if (a === 'dec') bump(id, -1);
       else if (a === 'open') { state.open = state.open === id ? null : id; opening = state.open; render(); }
-      else if (a === 'site') { state.open = id; render(); const box = document.querySelector('.item[data-id="' + id + '"] [data-act="source"]'); if (box) { box.focus(); box.select(); } }
+      else if (a === 'site') { state.open = id; render(); const box = document.querySelector('.item[data-id="' + CSS.escape(id) + '"] [data-act="source"]'); if (box) { box.focus(); box.select(); } }
       else if (a === 'siteYes' || a === 'siteNo') {
         const r = await send({ type: 'siteAnswer', id: id, keep: a === 'siteYes' });
         if (r && r.ok) toast('Filed under ' + r.source);
@@ -375,7 +376,7 @@
     const wt = TL.watchTime(mine);
     const scored = mine.filter(function (e) { return e.score > 0; });
     const mean = scored.length ? (scored.reduce(function (a, e) { return a + e.score; }, 0) / scored.length).toFixed(2) : '–';
-    const wk = new Date(TL.today()); wk.setDate(wk.getDate() - 6);
+    const wk = new Date(TL.today() + 'T00:00:00Z'); wk.setUTCDate(wk.getUTCDate() - 6); // date-only arithmetic in UTC: no clock change can move it a day
     const since = wk.toISOString().slice(0, 10);
     const active = mine.filter(function (e) { return e.lastRead && e.lastRead >= since; }).length;
     const by = {};
@@ -782,13 +783,13 @@
     if (!showForm) h += '<div class="sub">No chapter or episode spotted here.</div><div class="row" style="margin-top:8px"><button class="btn ghost" id="manual">Log this page anyway</button></div>';
     else {
       h += '<div class="hit">' + (hit ? esc(hit.title) : esc(title || 'Untitled')) + '</div><div class="sub">' +
-        (hit ? 'On your list at ' + u + ' ' + fmt(hit.progress) + (hit.total ? ' of ' + hit.total : '') : 'Not on your list yet') + '</div>' +
+        (hit ? 'On your list at ' + u + ' ' + esc(fmt(hit.progress)) + (hit.total ? ' of ' + esc(hit.total) : '') : 'Not on your list yet') + '</div>' +
         '<form id="nowForm"><input id="nTitle" class="full" value="' + esc(title) + '" list="cands" aria-label="Title" placeholder="Title">' +
         '<datalist id="cands">' + ((det && det.candidates) || []).map(function (c) { return '<option value="' + esc(c) + '">'; }).join('') + '</datalist>' +
         '<select id="nKind" aria-label="Type"><option value="manga"' + (kind === 'manga' ? ' selected' : '') + '>Manga / manhwa</option><option value="anime"' + (kind === 'anime' ? ' selected' : '') + '>Anime</option></select>' +
         '<input id="nNum" inputmode="decimal" value="' + esc(num) + '" aria-label="' + u + '" placeholder="' + u + '">' +
         (hit ? '' : '<input id="nLink" class="full" list="titles" placeholder="Or link to one already on your list…" aria-label="Link to an existing series">') +
-        '<button class="btn full">' + (hit ? 'Set to ' + u + ' ' + (num === '' ? '…' : num) : 'Add to my list') + '</button></form>';
+        '<button class="btn full">' + (hit ? 'Set to ' + u + ' ' + (num === '' ? '…' : esc(num)) : 'Add to my list') + '</button></form>';
     }
     h += '<div class="site"><span>On ' + esc(page.host) + '</span><select id="nSite" aria-label="Tracking on this site">' +
       '<option value="on"' + (site === 'on' ? ' selected' : '') + '>Track automatically</option><option value=""' + (site === 'new' ? ' selected' : '') + '>Ask first</option><option value="off"' + (site === 'off' ? ' selected' : '') + '>Never</option></select></div>';
@@ -811,6 +812,11 @@
     const f = readForm(), title = f.title.trim(), n = parseFloat(f.num);
     if (!title) { toast('Give it a title first.'); return; }
     if (isNaN(n) || n < 0) { toast('Enter the ' + (f.kind === 'anime' ? 'episode' : 'chapter') + ' number.'); return; }
+    if (IS_WEB && ghOn && self.ghFirstSync) { // just opened: let the first GitHub pull land, so the save builds on the newest list
+      const first = self.ghFirstSync; self.ghFirstSync = null;
+      await Promise.race([first, new Promise(function (r) { setTimeout(r, 10000); })]);
+      await load();
+    }
     const linkEl = $('#nLink'), linkName = linkEl ? linkEl.value.trim() : '';
     let target = null;
     if (linkName) {

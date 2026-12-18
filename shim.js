@@ -7,7 +7,7 @@
   const KEY = 'shelf-web-db';
   let data = {};
   try { data = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { data = {}; }
-  let timer = null;
+  let timer = null, dirty = false; // dirty: changes not written to localStorage yet
   // If this browser will not keep Shelf's data (storage full, or private browsing), say so on screen: the list
   // still syncs to GitHub from this page, but changes made here would be gone when the page closes.
   let hushed = false; // dismissed: not shown again until saving works and then fails again
@@ -27,13 +27,15 @@
   };
   const flush = function () {
     clearTimeout(timer); timer = null;
-    try { localStorage.setItem(KEY, JSON.stringify(data)); warn(null); }
-    catch (e) { console.error('Shelf: could not save to browser storage', e); warn(e); }
+    if (!dirty) return; // nothing changed since the last write: hiding the page should not rewrite the whole list
+    try { localStorage.setItem(KEY, JSON.stringify(data)); dirty = false; warn(null); }
+    catch (e) { console.error('Shelf: could not save to browser storage', e); warn(e); } // stays dirty: the next flush tries again
   };
-  const persist = function () { if (!timer) timer = setTimeout(flush, 250); };
+  const persist = function () { dirty = true; if (!timer) timer = setTimeout(flush, 250); };
   addEventListener('pagehide', flush);
   document.addEventListener('visibilitychange', function () { if (document.hidden) flush(); });
 
+  const has = function (k) { return Object.prototype.hasOwnProperty.call(data, k); }; // a stored key, never an inherited one like "constructor"
   const copy = function (v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); };
   const noop = function () {};
   const event = function () { const l = []; return { _l: l, addListener: function (f) { l.push(f); }, removeListener: function (f) { const i = l.indexOf(f); if (i >= 0) l.splice(i, 1); }, hasListener: function (f) { return l.indexOf(f) >= 0; } }; };
@@ -48,7 +50,7 @@
       else {
         out = {};
         const list = typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys);
-        list.forEach(function (k) { if (k in data) out[k] = copy(data[k]); else if (keys && typeof keys === 'object' && !Array.isArray(keys)) out[k] = keys[k]; });
+        list.forEach(function (k) { if (has(k)) out[k] = copy(data[k]); else if (keys && typeof keys === 'object' && !Array.isArray(keys)) out[k] = keys[k]; });
       }
       return done(out, cb);
     },
@@ -59,7 +61,7 @@
     },
     remove: function (keys, cb) {
       const ch = {};
-      (Array.isArray(keys) ? keys : [keys]).forEach(function (k) { if (k in data) { ch[k] = { oldValue: data[k] }; delete data[k]; } });
+      (Array.isArray(keys) ? keys : [keys]).forEach(function (k) { if (has(k)) { ch[k] = { oldValue: data[k] }; delete data[k]; } });
       persist(); emit(ch); return done(undefined, cb);
     },
     clear: function (cb) { const ch = {}; for (const k in data) ch[k] = { oldValue: data[k] }; data = {}; persist(); emit(ch); return done(undefined, cb); },

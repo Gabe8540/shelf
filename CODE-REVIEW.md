@@ -54,3 +54,23 @@ Reviewed by Gemini (Antigravity) — read-only review of all 12 text files and 4
 - No leaked secrets/tokens/personal list data; `exportBtn` (`app.js:612`) excludes `ghToken`/`malAuth`; warns if sync repo is public.
 - Clean sync/merge design in `lib/gh.js` and verified `#storageWarn` quota fix in commit `fcbb77f0`.
 - Good defensive bounds in `lib/core.js` (`html.slice(0, 800000)`) and same-host link validation.
+
+## Follow-up (2026-12-18)
+
+This repo is the built web version. Each fix was made in the source, `Gabe8540/manga-tracker-` commit b3fe70f, and published here in a4d8f64 with `node web/build.mjs`.
+
+1. **CSP and token in localStorage: Fixed (a4d8f64) for the CSP.** `index.html` has a Content-Security-Policy meta (`script-src 'self'`, no inline script), and the version line moved to `version.js`. A browser test injected `<img onerror>` into synced data: it did not run and Chromium logged a CSP violation. The token stays in localStorage: a static page has no other place to keep it.
+2. **Unescaped `num` in `renderNow()`: Fixed (a4d8f64).** `num`, `hit.progress` and `hit.total` go through `esc()`.
+3. **Unescaped fields in `rowHTML()`: Fixed (a4d8f64).** `e.kind`, `e.status`, progress, total and the next or due chapter numbers are escaped. `GH.merge()` still accepts any value; escaping at output covers it.
+4. **`state` from the verifier: Fixed (a4d8f64).** `state` is 16 separate random bytes. The `plain` challenge stays until MyAnimeList is confirmed to accept S256 (Needs Gabe, see the manga-tracker- follow-up).
+5. **`ghSync()` drops tombstones on a no-op sync: Fixed (a4d8f64).** Only the keys that sync used are removed. Browser test: a deletion added during the sync survived.
+6. **Stale `next.url` after a site move: Fixed (a4d8f64).** `apply()` moves its own copy too.
+7. **`encodeURIComponent` on the whole path: Fixed (a4d8f64).** Each folder name is encoded on its own; a test request went to `/contents/data/shelf.json`.
+8. **Unanchored `parseRepo()`: Fixed (a4d8f64).** Only `owner/name` or a github.com address is accepted; `gitlab.com/a/b` is refused.
+9. **Prototype keys: Fixed (a4d8f64).** Merge results and tombstones use objects with no prototype; the web storage shim checks own keys only.
+10. **Missing `CSS.escape(id)`: Fixed (a4d8f64).**
+11. **Time zone in `statsFor()`: Fixed (a4d8f64).** The 6-day cutoff is worked out in UTC on the date string. The old code was one day off in US time zones in the week after the clocks go back.
+12. **No sender check: Fixed (a4d8f64).** In the extension, a content script on a web page may only send the 11 message types it uses; the web version is not affected.
+13. **Hygiene: Not a bug / Needs Gabe.** The extension-only code is the shared `background.js`; it is guarded by `SHELF_WEB` and does not run here. This repo is public, so `CODE-REVIEW.md` is public with or without Pages. For the email in old commits: GitHub Settings, Emails, turn on "Keep my email addresses private"; history is left as it is.
+
+Also published from the same source: the fix for the loop that pushed `shelf.json` every 82 s, a web storage write only when something changed, a Safari bookmark save that waits for the first GitHub pull, and "today/tomorrow" by calendar day.

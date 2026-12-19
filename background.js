@@ -75,6 +75,11 @@ async function ghSync() {
             if ((rc.at || 0) > at) { await saveSettings(GH.cfgPatch(c.settings, rc.v)); await chrome.storage.local.set({ ghCfgAt: rc.at }); await armUnmute(); }
             m.doc.c = rc;
           } else m.doc.c = { at: at || Date.now(), v: GH.cfgOf(c.settings) };
+          const pi = remote.doc && remote.doc.pi; // the Raspberry Pi's last run: kept in the file, and shown in Settings
+          if (pi && typeof pi === 'object') {
+            m.doc.pi = pi;
+            if (!c.settings.piState || c.settings.piState.at !== pi.at) await saveSettings({ piState: { at: Number(pi.at) || 0, ok: !!pi.ok, error: String(pi.error || '').slice(0, 300), updated: Array.isArray(pi.updated) ? pi.updated.slice(0, 20).map(String) : [] } });
+          }
         } finally { ghApplying = false; }
         return { m: m, gone: Object.keys(loc.ghGone || {}) };
       });

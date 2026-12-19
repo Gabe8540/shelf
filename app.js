@@ -462,6 +462,14 @@
       '<div class="row"><input class="inline" id="malClient" value="' + esc(m.clientId || '') + '" placeholder="MAL Client ID" aria-label="MAL Client ID" style="width:260px"><button class="btn" id="malConnect"' + (busy ? ' disabled' : '') + '>Connect</button></div>' +
       '<div class="msg' + (msgs.malw && msgs.malw.bad ? ' bad' : '') + '">' + esc(msgs.malw ? msgs.malw.text : '') + '</div>';
   }
+  // The Raspberry Pi, if one is set up: it imports from Crunchyroll every few hours and reports in through GitHub.
+  function piHTML() {
+    const p = settings.piState;
+    if (!p || !p.at) return '<p class="lbl" style="margin-top:10px">Want it to happen with your computer off? A Raspberry Pi can do the import every 3 hours: see <code>pi/README.md</code> in your Shelf repo.</p>';
+    const late = Date.now() - p.at > 30 * 36e5; // it runs every 3 hours and reports in at least once a day
+    const head = p.ok ? 'Raspberry Pi: checked ' + timeText(p.at) + (p.updated && p.updated.length ? ', updated ' + p.updated.join(', ') : ', nothing new') + '.' : 'Raspberry Pi needs attention (' + timeText(p.at) + '): ' + p.error;
+    return '<div class="msg' + (p.ok && !late ? '' : ' bad') + '" style="margin-top:8px">' + esc(head) + (p.ok && late ? ' It has not reported in over a day: check that the Pi is on.' : '') + '</div>';
+  }
   function crHTML() {
     const st = settings.crState;
     let status = 'Not imported yet.';
@@ -476,7 +484,7 @@
     return '<div class="card native"><h2>Crunchyroll</h2><p>Shelf reads what you have watched on Crunchyroll and catches your anime up: episodes only ever go up, finished seasons are marked completed, and shows you have not added yet are added from MyAnimeList. It uses your Crunchyroll sign-in in this browser, nothing to set up, and never changes anything on Crunchyroll.</p>' +
       '<label><input type="checkbox" id="crAuto" class="inline" style="width:auto"' + (settings.crAuto !== false ? ' checked' : '') + '> Import by itself when I open crunchyroll.com (at most once an hour)</label>' +
       '<div class="row" style="margin-top:8px"><button class="btn ghost" id="crRun"' + (busy ? ' disabled' : '') + '>Import now</button></div>' +
-      '<div class="msg' + (st && st.error ? ' bad' : '') + '">' + esc(status) + '</div></div>';
+      '<div class="msg' + (st && st.error ? ' bad' : '') + '">' + esc(status) + '</div>' + piHTML() + '</div>';
   }
   function mutedHTML() {
     const sites = settings.mutedSites || [], n = all.filter(function (e) { return e.muted; }).length;

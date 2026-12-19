@@ -1,1 +1,1 @@
-self.SHELF_VERSION = "1.11.0";
+self.SHELF_VERSION = "1.12.0";

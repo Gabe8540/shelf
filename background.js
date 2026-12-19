@@ -390,6 +390,21 @@ async function crRun() {
   }
 }
 
+// Every 3 hours while Chrome is open: read Crunchyroll quietly from here. No tab opens; if Crunchyroll turns the
+// background request away, the next visit to crunchyroll.com does the import instead.
+async function crTimer() {
+  const c = await db(), st = c.settings.crState;
+  if (c.settings.crAuto === false || !st) return; // only once the Crunchyroll import has been used
+  if (st && st.ok && Date.now() - st.at < CR_EVERY) return;
+  try {
+    const res = await CR.read('https://www.crunchyroll.com', { pages: st && st.ok ? 2 : 5, since: st && st.ok ? st.at - 3 * 864e5 : 0 });
+    await crApply(res);
+  } catch (e) {
+    const note = e.auth ? 'Sign in to Crunchyroll in Chrome, then try again.' : 'Crunchyroll turned away the background check; it imports next time you open crunchyroll.com.';
+    await enqueue(function () { return db().then(function (c2) { return saveSettings({ crState: Object.assign({}, c2.settings.crState, { bgAt: Date.now(), bgNote: note }) }); }); });
+  }
+}
+
 async function malImport(user, kind) {
   user = String(user || '').trim();
   if (!user) throw new Error('Enter a MyAnimeList username first.');
@@ -1274,6 +1289,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
 
 function ensureAlarm() {
   chrome.alarms.get('check', function (a) { if (!a) chrome.alarms.create('check', { delayInMinutes: 5, periodInMinutes: 180 }); });
+  chrome.alarms.get('cr', function (a) { if (!a) chrome.alarms.create('cr', { delayInMinutes: 3, periodInMinutes: 180 }); }); // Crunchyroll, in the background
   chrome.alarms.get('ghPoll', function (a) { if (!a) chrome.alarms.create('ghPoll', { delayInMinutes: 1, periodInMinutes: 5 }); }); // pick up changes from other devices
 }
 chrome.runtime.onStartup.addListener(function () { ensureAlarm(); later(ghSync); });
@@ -1301,6 +1317,7 @@ chrome.alarms.onAlarm.addListener(function (a) {
     runCheck(25, false).catch(function (e) { console.error('Shelf check:', e); }).then(function () { return fetchCovers(); });
     later(flushMal); enqueue(maybeRecap);
   }
+  else if (a.name === 'cr') crTimer().catch(function (e) { console.error('Shelf Crunchyroll:', e); });
   else if (a.name === 'free') runCheck(25, false).catch(function (e) { console.error('Shelf check:', e); });
   else if (a.name === 'find') chrome.storage.local.get('find').then(function (d) { if (d.find && d.find.on) runFind(); else chrome.alarms.clear('find'); });
   else if (a.name === 'recap') enqueue(maybeRecap);

@@ -481,8 +481,9 @@
       status = 'Last import ' + timeText(st.at) + ': ' + (parts.length ? parts.join('; ') : 'everything was already up to date') + '.' +
         (st.unmatched && st.unmatched.length ? ' Not found on MyAnimeList, so not added: ' + st.unmatched.join(', ') + '.' : '');
     }
+    if (st && st.bgNote && st.bgAt > st.at) status += ' ' + st.bgNote;
     return '<div class="card native"><h2>Crunchyroll</h2><p>Shelf reads what you have watched on Crunchyroll and catches your anime up: episodes only ever go up, finished seasons are marked completed, and shows you have not added yet are added from MyAnimeList. It uses your Crunchyroll sign-in in this browser, nothing to set up, and never changes anything on Crunchyroll.</p>' +
-      '<label><input type="checkbox" id="crAuto" class="inline" style="width:auto"' + (settings.crAuto !== false ? ' checked' : '') + '> Import by itself when I open crunchyroll.com (at most once an hour)</label>' +
+      '<label><input type="checkbox" id="crAuto" class="inline" style="width:auto"' + (settings.crAuto !== false ? ' checked' : '') + '> Import by itself: every 3 hours while Chrome is open, and when I open crunchyroll.com</label>' +
       '<div class="row" style="margin-top:8px"><button class="btn ghost" id="crRun"' + (busy ? ' disabled' : '') + '>Import now</button></div>' +
       '<div class="msg' + (st && st.error ? ' bad' : '') + '">' + esc(status) + '</div>' + piHTML() + '</div>';
   }
